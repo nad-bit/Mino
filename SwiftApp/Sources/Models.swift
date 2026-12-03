@@ -19,6 +19,10 @@ struct RepoInfo: Codable, Equatable {
     var errorCode: Int? = nil
     var isNotModified: Bool = false
     
+    var hasNotes: Bool {
+        body?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+    }
+
     enum CodingKeys: String, CodingKey {
         case name, version, date, body, error, assets, errorCode
     }
@@ -119,8 +123,18 @@ struct AppConfig: Codable {
             RepoConfig(name: "USBridge-Technologies/USBridge-Remote", source: "manual"),
             RepoConfig(name: "TokTok/qTox", source: "manual"),
             RepoConfig(name: "aimen08/noty", source: "manual"),
-RepoConfig(name: "apedley/transmogrify", source: "manual"),
-            RepoConfig(name: "idawnlight/ShichiZip", source: "brew", cask: "shichizip")
+            RepoConfig(name: "apedley/transmogrify", source: "manual"),
+            RepoConfig(name: "idawnlight/ShichiZip", source: "brew", cask: "shichizip"),
+            RepoConfig(name: "fif7y/dimble", source: "brew", cask: "dimble"),
+            RepoConfig(name: "MidZai/aman_check", source: "manual"),
+            RepoConfig(name: "theshiver/apple-silicon-printer-drivers", source: "brew", cask: "theshiver/tap/apple-silicon-printer-drivers"),
+            RepoConfig(name: "pballada/abadia", source: "manual"),
+            RepoConfig(name: "frankt2012/MacDroidTV", source: "manual"),
+            RepoConfig(name: "subhashhhhhh/Tether", source: "brew", cask: "subhashhhhhh/tether/tether"),
+            RepoConfig(name: "tailscale/tailscale", source: "manual"),
+            RepoConfig(name: "nbolar/PlayStatus", source: "brew", cask: "nbolar/playstatus/playstatus"),
+            RepoConfig(name: "stelix-app/stelix", source: "manual"),
+            RepoConfig(name: "utmapp/UTM", source: "brew", cask: "utm")
         ]
         self.refreshMinutes = Constants.defaultRefreshIntervalMinutes
         self.sortBy = "name"

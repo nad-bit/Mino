@@ -5,6 +5,27 @@ All notable changes to Mino will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.4.2] - 2026-12-03
+
+### Release Notes
+- Restored Markdown and HTML tables, including GitHub-style Markdown tables with optional outer pipes.
+- Images appear as they finish loading. Large captures are downsampled to the display width, and cache eviction no longer drops successfully loaded images.
+- Releases with an empty body show the annotated tag message when available, or the message of the commit the tag points to.
+
+### Downloads & Homebrew
+- Fixed a cancellation race that could interfere with a second download using the same filename. Each download now holds its destination reservation until its own cleanup finishes.
+- The HUD now lets you cancel Homebrew cask installations while they are queued. The cancel button disappears when the operation starts.
+
+### Menu & Preferences
+- The search field recenters when a long query is cleared.
+- Preferences closes with the main menu. Holding Command-comma toggles Preferences once per key press.
+- The scale HUD stays in front of the menu and Release Notes when the interface is resized.
+- The native Text Size control aligns with Menu Layout and displays its current value in semibold at full contrast. WASD adjustments briefly highlight the corresponding button, and rapid changes are grouped before saving.
+
+### Reflection & App Icon
+- Refined the reflection with a softer highlight that follows the menu scale and respects Reduce Motion. During a refresh, the same sweep crosses the beer mug handle (ASA) after it docks.
+- Expanded the random build-time app icon palette from 25 to 48 colors. The icon and the in-app accent use the same tint.
+
 ## [2.4.1] - 2026-11-23
 
 ### Concurrency Hardening

@@ -264,25 +264,50 @@ final class HomebrewManager: @unchecked Sendable {
     
     // Serialized installation queue: Homebrew is fundamentally a single-instance tool for write/install operations.
     // Chaining installations sequentially guarantees zero flock or .git/index.lock contention when multiple casks are requested.
-    private let installQueueLock = NSLock()
-    private var installTail: Task<(success: Bool, message: String), Never>?
-    
-    private func enqueueInstallTask(cask: String) -> Task<(success: Bool, message: String), Never> {
-        installQueueLock.lock()
-        defer { installQueueLock.unlock() }
+    @MainActor
+    final class InstallRequest {
+        private enum State {
+            case pending, started, cancelled
+        }
+
+        private var state = State.pending
+
+        func cancelIfPending() -> Bool {
+            guard state == .pending else { return false }
+            state = .cancelled
+            return true
+        }
+
+        fileprivate func startIfPending() -> Bool {
+            guard state == .pending else { return false }
+            state = .started
+            return true
+        }
+    }
+
+    @MainActor private var installTail: Task<(success: Bool, message: String)?, Never>?
+
+    @MainActor
+    func enqueueInstall(cask: String, request: InstallRequest, onStart: @escaping @MainActor () -> Void)
+        -> Task<(success: Bool, message: String)?, Never> {
+        enqueueInstall(request: request, onStart: onStart) {
+            await self.performInstallCask(cask: cask)
+        }
+    }
+
+    @MainActor
+    func enqueueInstall(request: InstallRequest, onStart: @escaping @MainActor () -> Void,
+                        perform: @escaping @MainActor () async -> (success: Bool, message: String))
+        -> Task<(success: Bool, message: String)?, Never> {
         let previousTask = installTail
-        let currentTask = Task { [weak self] () -> (success: Bool, message: String) in
+        let currentTask = Task { () -> (success: Bool, message: String)? in
             _ = await previousTask?.value
-            guard let self = self else { return (false, "Deallocated") }
-            return await self.performInstallCask(cask: cask)
+            guard request.startIfPending() else { return nil }
+            onStart()
+            return await perform()
         }
         installTail = currentTask
         return currentTask
-    }
-    
-    func installCask(cask: String) async -> (success: Bool, message: String) {
-        let task = enqueueInstallTask(cask: cask)
-        return await task.value
     }
     
     private func performInstallCask(cask: String) async -> (success: Bool, message: String) {

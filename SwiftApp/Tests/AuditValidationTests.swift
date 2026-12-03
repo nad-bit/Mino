@@ -1,5 +1,7 @@
 import Foundation
 import Cocoa
+import ImageIO
+import UniformTypeIdentifiers
 
 @main
 @MainActor
@@ -14,7 +16,7 @@ struct AuditValidationTests {
     }
     
     static func main() async {
-        print("\n🧪 Running Mino Audit Verification Tests (19 High-Value Production Tests)...")
+        print("\n🧪 Running Mino Audit Verification Tests (27 test groups)...")
         
         // Ensure test configuration runs in an isolated temporary directory
         let tempConfigDir = "/tmp/mino_test_config_\(UUID().uuidString)"
@@ -44,6 +46,7 @@ struct AuditValidationTests {
         testConfigManagerAtomicityAndRecovery()
         testUntrustedTapExtraction()
         testMarkdownAutolinking()
+        testReleaseNotesTables()
         testLocalizationCompleteness()
         testChecksumAndAssetIntegrityPipeline()
         testRateLimitAndHUDProtection()
@@ -58,8 +61,10 @@ struct AuditValidationTests {
         testMetalSheenEffectAndMinuteTimer()
         testAudit241HardeningAndHUDImprovements()
         testKeyboardNavigationAndTabCycling()
-        
-        print("\n🎉 ALL 24 AUDIT VERIFICATION TESTS PASSED SUCCESSFULLY!\n")
+        await testPendingHomebrewCancellation()
+        testSettingsShortcutAndPopoverLifecycle()
+
+        print("\n🎉 ALL 27 AUDIT VERIFICATION TESTS PASSED SUCCESSFULLY!\n")
     }
     
     // --------------------------------------------------------
@@ -254,6 +259,35 @@ struct AuditValidationTests {
         
         let decoded = GitHubAPI.safeDecodeImage(from: pngData)
         assertTest(decoded != nil, "Standard valid PNG (10x10) decoded successfully")
+
+        let thumbnail = GitHubAPI.safeDecodeImage(from: pngData, displayWidth: 5)
+        assertTest(thumbnail?.representations.first?.pixelsWide == 5, "Notes decodes a reduced bitmap for the display width")
+        assertTest(thumbnail?.size.width == CGFloat(rep.pixelsWide), "A reduced bitmap keeps its original layout dimensions")
+        assertTest(GitHubAPI.safeDecodeImage(from: pngData, maxPixelDimension: 5, displayWidth: 5) == nil,
+                   "Thumbnail decoding still enforces the original image dimension limit")
+
+        // Tall portrait image (20x40) with displayWidth 10 downsamples to 10px wide (not clipped by 2*displayWidth height)
+        if let tallRep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 20, pixelsHigh: 40,
+                                          bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                          colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+           let tallData = tallRep.representation(using: .png, properties: [:]) {
+            let tallThumb = GitHubAPI.safeDecodeImage(from: tallData, displayWidth: 10)
+            assertTest(tallThumb?.representations.first?.pixelsWide == 10 && tallThumb?.representations.first?.pixelsHigh == 20,
+                       "Tall portrait image downsamples to target pixel width without over-shrinking height")
+        }
+
+        // Multi-frame animated GIF skips static thumbnail flattening
+        if let cgImage = rep.cgImage,
+           let gifData = CFDataCreateMutable(nil, 0),
+           let dest = CGImageDestinationCreateWithData(gifData, UTType.gif.identifier as CFString, 2, nil) {
+            CGImageDestinationAddImage(dest, cgImage, nil)
+            CGImageDestinationAddImage(dest, cgImage, nil)
+            if CGImageDestinationFinalize(dest) {
+                let decodedGIF = GitHubAPI.safeDecodeImage(from: gifData as Data, displayWidth: 5)
+                let frameCount = (decodedGIF?.representations.first as? NSBitmapImageRep)?.value(forProperty: .frameCount) as? Int
+                assertTest(frameCount == 2, "Animated GIFs keep all frames when displayWidth is smaller than the source")
+            }
+        }
         
         // Test strict dimension limits: maximum 4096 px dimension
         let rejectedByDimension = GitHubAPI.safeDecodeImage(from: pngData, maxPixelDimension: 5)
@@ -559,6 +593,19 @@ struct AuditValidationTests {
         HUDPanel.shared.hide()
         assertTest(true, "HUDPanel resets cancel state safely upon dismissal")
         
+        // Resizing two open popovers can order either one ahead of the HUD.
+        let menuWindow = NSPanel()
+        menuWindow.level = .popUpMenu
+        let notesWindow = NSPanel()
+        notesWindow.level = NSWindow.Level(rawValue: menuWindow.level.rawValue + 1)
+        let hud = HUDPanel.shared
+        hud.show(title: "Scale", above: [menuWindow, notesWindow])
+        assertTest(hud.level.rawValue > menuWindow.level.rawValue && hud.level.rawValue > notesWindow.level.rawValue,
+                   "Scale HUD is above both the menu and Notes")
+        hud.show(title: "Ordinary notification")
+        assertTest(hud.level == .statusBar, "Ordinary HUD notifications use their original window level")
+        hud.hide()
+
         // 2. Rate limit decoupled authentication flag & 401 / public limit protection
         let resetEpoch = Date().addingTimeInterval(3600).timeIntervalSince1970
         let headers: [String: String] = [
@@ -637,7 +684,7 @@ struct AuditValidationTests {
         
         // 5. RAM Cache Fast Path non-blocking query
         let nonCachedURL = "https://example.com/nonexistent_image_\(UUID().uuidString).png"
-        let ramHit = GitHubAPI.shared.getRAMCachedImage(from: nonCachedURL)
+        let ramHit = GitHubAPI.shared.getRAMCachedImage(from: nonCachedURL, displayWidth: 590)
         assertTest(ramHit == nil, "getRAMCachedImage returns nil without doing synchronous disk reads")
     }
     
@@ -1089,6 +1136,47 @@ struct AuditValidationTests {
             assertTest(editorMidXDiff < 0.001, "Focused editor midpoint aligns perfectly with control center (diff: \(editorMidXDiff) < 0.001pt)")
         }
         
+        // Recreate the horizontally scrolled field editor used by the real header.
+        searchField.usesSingleLineMode = true
+        searchField.cell?.wraps = false
+        searchField.cell?.isScrollable = true
+        searchField.placeholderString = Translations.get("search")
+        searchField.delegate = appDelegate
+        dummyWindow.makeFirstResponder(nil)
+        dummyWindow.makeFirstResponder(searchField)
+
+        guard let editor = searchField.currentEditor() as? NSTextView,
+              let clipView = editor.superview as? NSClipView else {
+            assertTest(false, "Search field has a scrollable editor when focused")
+            return
+        }
+        let longQuery = String(repeating: "Mino search ", count: 100)
+        editor.insertText(longQuery, replacementRange: editor.selectedRange())
+        editor.scrollRangeToVisible(editor.selectedRange())
+        assertTest(clipView.bounds.minX > editor.frame.minX, "Long query scrolls the field editor horizontally")
+        editor.setSelectedRange(NSRange(location: 0, length: editor.string.utf16.count))
+        editor.deleteBackward(nil)
+        assertTest(searchField.stringValue.isEmpty, "Deleting a long query empties the search field")
+        assertTest(abs(clipView.bounds.minX - editor.frame.minX) < 0.001, "Deleting a long query resets the horizontal scroll")
+        assertTest(searchField.currentEditor() === editor, "Deleting the query preserves editing focus")
+
+        // Simulate AppKit retaining the wide editor and its scroll offset after deletion.
+        let emptyEditorSize = editor.frame.size
+        editor.setFrameSize(NSSize(width: clipView.bounds.width + 200, height: emptyEditorSize.height))
+        clipView.scroll(to: NSPoint(x: editor.frame.minX + 80, y: clipView.bounds.minY))
+        assertTest(clipView.bounds.minX > editor.frame.minX, "Empty field can retain a stale horizontal offset")
+        appDelegate.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: searchField))
+        assertTest(abs(clipView.bounds.minX - editor.frame.minX) < 0.001, "Empty field resets a stale horizontal offset")
+        assertTest(editor.frame.width <= clipView.bounds.width, "Empty field resets the editor width to its viewport")
+
+        editor.insertText(longQuery, replacementRange: editor.selectedRange())
+        editor.scrollRangeToVisible(editor.selectedRange())
+        searchField.cancelOperation(nil)
+        assertTest(searchField.stringValue.isEmpty, "Esc also clears a long query")
+        if searchField.currentEditor() === editor {
+            assertTest(abs(clipView.bounds.minX - editor.frame.minX) < 0.001, "Esc also resets the horizontal scroll")
+        }
+
         // 3. Test cancelOperation (Esc key clearing)
         searchField.stringValue = "query"
         searchField.cancelOperation(nil)
@@ -1270,6 +1358,34 @@ struct AuditValidationTests {
         vc.triggerSheen(duration: 0.1)
         assertTest(true, "MainPopoverViewController.triggerSheen executes cleanly")
         
+        final class RefreshPopover: NSPopover {
+            override var isShown: Bool { true }
+        }
+        final class RefreshDelegate: AppDelegate {
+            var steps: [String] = []
+            override func updateBeerHandleVisibility(immediately: Bool = false) {
+                steps.append(immediately ? "dock ASA" : "debounce ASA")
+            }
+        }
+        final class RefreshMenu: MainPopoverViewController {
+            var onSweep: (() -> Void)?
+            override func triggerSheen(duration: TimeInterval = 1.3, force: Bool = false) {
+                onSweep?()
+            }
+        }
+        let refreshDelegate = RefreshDelegate()
+        let refreshMenu = RefreshMenu(appDelegate: refreshDelegate)
+        refreshMenu.onSweep = { [weak refreshDelegate] in refreshDelegate?.steps.append("start reflection") }
+        refreshDelegate.mainPopoverVC = refreshMenu
+        refreshDelegate.mainPopover = RefreshPopover()
+        refreshDelegate.popoverIsOpen = true
+        refreshDelegate.showRefreshReflection()
+        assertTest(refreshDelegate.steps == ["dock ASA", "start reflection"],
+                   "After refresh, ASA starts docking before reflection participants are collected")
+        refreshDelegate.popoverIsOpen = false
+        refreshDelegate.showRefreshReflection()
+        assertTest(refreshDelegate.steps.count == 2, "A closing menu does not start a refresh reflection")
+
         // 5. Verification that Header, Footer, Handle, Notes, Settings have dedicated sheens and table view is NOT covered
         let header = HeaderMenuItemView(appDelegate: appDelegate)
         header.sweepSheen(delay: 0, duration: 0.1, startX: -50, endX: 350)
@@ -1287,6 +1403,37 @@ struct AuditValidationTests {
         handle.hideAnimated()
         assertTest(handle.isCurrentlyVisible == false, "BeerHandlePanel.hideAnimated executes cleanly")
         
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            func sheenStart(in view: NSView) -> CFTimeInterval? {
+                if let overlay = view as? SheenOverlayView {
+                    return overlay.layer?.sublayers?.first?.animation(forKey: "liquidCrystalSweep")?.beginTime
+                }
+                return view.subviews.lazy.compactMap { sheenStart(in: $0) }.first
+            }
+
+            let scrollHeight = Constants.beerHandleMinHeight + 2 * Constants.beerHandleVerticalInset
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: scrollHeight + 54),
+                                  styleMask: [.borderless], backing: .buffered, defer: false)
+            header.frame = NSRect(x: 0, y: scrollHeight, width: 400, height: 54)
+            window.contentView?.addSubview(header)
+            header.layoutSubtreeIfNeeded()
+            appDelegate.headerView = header
+            appDelegate.beerHandle = handle
+            let scrollFrame = window.convertToScreen(NSRect(x: 0, y: 0, width: 400, height: scrollHeight))
+            assertTest(handle.positionRelativeTo(popoverWindow: window, scrollAreaFrame: scrollFrame, scrollAreaHeight: scrollHeight),
+                       "ASA has a docked position before its entrance animation")
+            handle.showAnimated(relativeTo: window)
+            vc.triggerSheen(force: true)
+            let headerStart = sheenStart(in: header)
+            let asaStart = handle.contentView.flatMap { sheenStart(in: $0) }
+            assertTest(headerStart != nil && asaStart != nil, "The same reflection schedules a sweep for both the menu and ASA")
+            if let headerStart, let asaStart {
+                assertTest(asaStart - headerStart > Constants.beerHandleAnimationDuration,
+                           "The reflection reaches ASA after it docks")
+            }
+            handle.hide()
+        }
+
         if let darkAqua = NSAppearance(named: .darkAqua) {
             handle.syncAppearance(with: darkAqua)
             assertTest(handle.appearance?.name == .darkAqua, "BeerHandlePanel syncs darkAqua appearance dynamically")
@@ -1460,8 +1607,12 @@ struct AuditValidationTests {
         settingsVC.focusControl(at: 2)
         assertTest(settingsVC.focusedControlIndex == 2, "Focusing index 2 sets focusedControlIndex == 2")
         assertTest(focusable[2].layer?.borderWidth == 2.0, "Outer control border is 2.0pt indicating entire field is focused")
-        assertTest(settingsVC.textSizePicker.decButton.isEnabled == true || settingsVC.textSizePicker.incButton.isEnabled == true, "TextSizePickerView buttons initialized and enabled appropriately")
+        assertTest(settingsVC.textSizePicker.isEnabled(forSegment: 0) || settingsVC.textSizePicker.isEnabled(forSegment: 2), "TextSizePickerView buttons initialized and enabled appropriately")
         assertTest(settingsVC.textSizePicker.valueLabel.stringValue == "\(Int(ConfigManager.shared.config.menuFontSize ?? Constants.menuBaseFontSize))", "TextSizePickerView label matches current config")
+        assertTest(!settingsVC.textSizePicker.isEnabled(forSegment: 1) &&
+                   settingsVC.textSizePicker.valueLabel.textColor == .labelColor &&
+                   !settingsVC.textSizePicker.valueLabel.isEditable,
+                   "Text size value remains read-only and uses full label contrast")
         
         // Clear focus
         settingsVC.clearControlFocus()
@@ -1470,10 +1621,33 @@ struct AuditValidationTests {
         
         // Verify visual symmetry (114pt across layoutSegment, textSizePicker, and intervalSlider)
         assertTest(settingsVC.layoutSegment.fittingSize.width == 114.0, "layoutSegment width is 114.0pt")
-        assertTest(settingsVC.textSizePicker.intrinsicContentSize.width == 114.0, "textSizePicker width is 114.0pt")
+        let picker = settingsVC.textSizePicker
+        let layout = settingsVC.layoutSegment
+        assertTest(picker.fittingSize == layout.fittingSize, "Text size and layout controls share native dimensions")
+        assertTest(picker.segmentStyle == layout.segmentStyle, "Text size uses the same native finish as layout")
+        assertTest((0..<3).allSatisfy { picker.width(forSegment: $0) == layout.width(forSegment: $0) },
+                   "Text size and layout have matching segment widths")
+        settingsVC.view.layoutSubtreeIfNeeded()
+        let pickerFrame = picker.convert(picker.bounds, to: settingsVC.view)
+        let layoutFrame = layout.convert(layout.bounds, to: settingsVC.view)
+        assertTest(abs(pickerFrame.minX - layoutFrame.minX) < 0.5 && abs(pickerFrame.maxX - layoutFrame.maxX) < 0.5,
+                   "Text size and layout controls align at both edges")
         let sliderWidthConstraint = settingsVC.intervalSlider.constraints.first { $0.firstAttribute == .width }
         assertTest(sliderWidthConstraint?.constant == 114.0, "intervalSlider width constraint is 114.0pt")
         
+        let keyboardPicker = TextSizePickerView(frame: NSRect(x: 0, y: 0, width: 114, height: 24))
+        var keyboardChanges: [Int] = []
+        keyboardPicker.onDecrease = { keyboardChanges.append(-1) }
+        keyboardPicker.onIncrease = { keyboardChanges.append(1) }
+        keyboardPicker.pressAdjustmentKey(by: -1)
+        assertTest(keyboardPicker.keyboardHighlightedSegment == 0, "Decreasing text size highlights the small A")
+        keyboardPicker.pressAdjustmentKey(by: 1)
+        assertTest(keyboardPicker.keyboardHighlightedSegment == 2,
+                   "Increasing text size highlights only the large A")
+        keyboardPicker.setEnabled(canDecrease: true, canIncrease: false)
+        keyboardPicker.pressAdjustmentKey(by: 1)
+        assertTest(keyboardChanges == [-1, 1], "A disabled direction does not adjust text size")
+
         // Verify slider arrow adjustment
         let initialSlider = settingsVC.intervalSlider.doubleValue
         settingsVC.intervalSlider.doubleValue = min(settingsVC.intervalSlider.maxValue, initialSlider + 1)
@@ -1492,11 +1666,159 @@ struct AuditValidationTests {
         settingsVC.changeTextSize(delta: -1)
         let decTextSize = ConfigManager.shared.config.menuFontSize ?? Constants.menuBaseFontSize
         assertTest(decTextSize == initialTextSize, "Text size successfully restored via changeTextSize")
+
+        let configFile = URL(fileURLWithPath: ProcessInfo.processInfo.environment["MINO_CONFIG_DIR"]!)
+            .appendingPathComponent("repos.json")
+        let configBeforeAdjustment = try? Data(contentsOf: configFile)
+        let previewDelta = initialTextSize < Constants.menuFontSizeMax ? 1 : -1
+        settingsVC.changeTextSize(delta: previewDelta)
+        assertTest((try? Data(contentsOf: configFile)) == configBeforeAdjustment, "Text size changes defer disk writes")
+        settingsVC.viewWillDisappear()
+        let savedConfig = (try? Data(contentsOf: configFile)).flatMap { try? JSONDecoder().decode(AppConfig.self, from: $0) }
+        assertTest(savedConfig?.menuFontSize == initialTextSize + CGFloat(previewDelta), "Closing Settings saves the pending text size")
+        settingsVC.changeTextSize(delta: -previewDelta)
+        settingsVC.flushTextSizeChange(rebuildMenu: false)
         
         // Verify key decoupling: Arrows and Return are NOT swallowed by settings
         let arrowDownEvent = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 125)!
         let returnEvent = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)!
         assertTest(settingsVC.handleKeyDown(with: arrowDownEvent) == false, "Arrow keys return false in Settings to allow Player 1 main menu navigation")
         assertTest(settingsVC.handleKeyDown(with: returnEvent) == false, "Return key returns false in Settings to allow Player 1 main menu actions")
+    }
+
+    static func testPendingHomebrewCancellation() async {
+        print("\n[Test 25] Testing pending Homebrew installation cancellation...")
+        let manager = HomebrewManager()
+        let first = HomebrewManager.InstallRequest()
+        let pending = HomebrewManager.InstallRequest()
+        let last = HomebrewManager.InstallRequest()
+        let (start, signalStart) = AsyncStream<Void>.makeStream()
+        let (completion, finishFirst) = AsyncStream<Void>.makeStream()
+        var finishedFirst = false
+        var attemptedPending = false
+
+        let firstTask = manager.enqueueInstall(request: first, onStart: {
+            assertTest(!first.cancelIfPending(), "Started installations reject cancellation")
+            signalStart.finish()
+        }) {
+            for await _ in completion {}
+            finishedFirst = true
+            return (true, "")
+        }
+
+        let pendingTask = manager.enqueueInstall(request: pending, onStart: {
+            attemptedPending = true
+        }) {
+            attemptedPending = true
+            return (true, "")
+        }
+        let lastTask = manager.enqueueInstall(request: last, onStart: {
+            assertTest(finishedFirst, "Cancelling a queued cask does not break serialization")
+        }) {
+            (true, "")
+        }
+
+        for await _ in start {}
+        assertTest(pending.cancelIfPending(), "Queued installations can be cancelled")
+        assertTest(!pending.cancelIfPending(), "Cancellation is accepted only once")
+        finishFirst.finish()
+        let firstResult = await firstTask.value
+        let pendingResult = await pendingTask.value
+        let lastResult = await lastTask.value
+        assertTest(firstResult?.success == true && lastResult?.success == true, "Other installations finish normally")
+        assertTest(pendingResult == nil && !attemptedPending, "A cancelled request never starts its installation")
+    }
+
+    static func testReleaseNotesTables() {
+        print("\n[Test 27] Testing GitHub tables in release notes...")
+        let emptyNotes = [nil, "", " \t\r\n"].map { RepoInfo(name: "owner/repo", body: $0) }
+        assertTest(emptyNotes.allSatisfy { !$0.hasNotes }, "Missing and blank release bodies all trigger the Notes fallback")
+        assertTest(RepoInfo(name: "owner/repo", body: "Release notes").hasNotes, "Published notes take precedence")
+
+        let markdown = #"""
+        ## Changes
+
+          Version | Status
+          :------ | ------:
+          **2.4.2** | ready \| verified
+          | 2.4.1 |
+          | 2.4.1-rc | `a | b` |
+          2.4.0 | retired | extra
+
+        | Build | Notes |
+        | --- | --- |
+        | 335 | [Release](https://example.com/release) |
+
+        | Broken | Header |
+        | --- |
+
+        After the tables.
+        """#
+        let html = Utils.convertMarkdownToHTML(markdown.replacingOccurrences(of: "\n", with: "\r\n"))
+        assertTest(html.components(separatedBy: "<table>").count == 3, "Both GitHub table forms render with CRLF line endings")
+        assertTest(html.contains("<th>Version</th>") && html.contains("<th>Status</th>"), "Table headers are emitted as cells")
+        assertTest(html.contains("<td><strong>2.4.2</strong></td>") && html.contains("<td>ready | verified</td>"),
+                   "Inline formatting and escaped pipes stay inside the cell")
+        assertTest(html.contains("<td>2.4.0</td>\n<td>retired</td>") && !html.contains("<td>extra</td>"),
+                   "Each data row uses the number of columns in its header")
+        assertTest(html.contains("<td>2.4.1</td>\n<td></td>"), "Short data rows retain empty cells")
+        assertTest(html.contains("<td>2.4.1-rc</td>\n<td><code>a | b</code></td>"), "Inline code pipes stay inside the cell")
+        assertTest(html.contains("<td><a href=\"https://example.com/release\">Release</a></td>"),
+                   "Links are preserved inside cells")
+        assertTest(html.contains("<p>After the tables.</p>"), "Prose after a table stays outside it")
+
+        let fencedCode = " ```\n| Heading |\n| --- |\n| value |\n```"
+        assertTest(!Utils.convertMarkdownToHTML(fencedCode).contains("<table>"), "Fenced code is not parsed as a table")
+    }
+
+    static func testSettingsShortcutAndPopoverLifecycle() {
+        print("\n[Test 26] Testing Preferences shortcut and menu closure...")
+
+        final class TrackingDelegate: AppDelegate {
+            private(set) var settingsActions = 0
+
+            override func openSettingsWindow(_ sender: Any?) {
+                settingsActions += 1
+            }
+        }
+
+        final class SettingsPopover: NSPopover {
+            private(set) var didClose = false
+            override var isShown: Bool { !didClose }
+
+            override func close() {
+                didClose = true
+            }
+        }
+
+        func settingsKey(repeating: Bool) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                             timestamp: 0, windowNumber: 0, context: nil, characters: ",",
+                             charactersIgnoringModifiers: ",", isARepeat: repeating, keyCode: 43)!
+        }
+
+        let shortcutDelegate = TrackingDelegate()
+        assertTest(shortcutDelegate.handleGlobalShortcuts(with: settingsKey(repeating: false)),
+                   "Command-comma handles a fresh key press")
+        for _ in 0..<20 {
+            assertTest(shortcutDelegate.handleGlobalShortcuts(with: settingsKey(repeating: true)),
+                       "Command-comma consumes key repeats")
+        }
+        assertTest(shortcutDelegate.settingsActions == 1, "Holding Command-comma dispatches a single toggle")
+        _ = shortcutDelegate.handleGlobalShortcuts(with: settingsKey(repeating: false))
+        assertTest(shortcutDelegate.settingsActions == 2, "A new Command-comma press can toggle Preferences again")
+
+        let appDelegate = AppDelegate()
+        let mainPopover = NSPopover()
+        let settingsPopover = SettingsPopover()
+        appDelegate.mainPopover = mainPopover
+        appDelegate.settingsPopover = settingsPopover
+        appDelegate.popoverIsOpen = true
+        appDelegate.popoverWillClose(Notification(name: NSPopover.willCloseNotification, object: mainPopover))
+        assertTest(!appDelegate.popoverIsOpen && settingsPopover.didClose,
+                   "Closing the main menu closes Preferences immediately")
+        appDelegate.settingsPopover = nil
+        appDelegate.openSettingsWindow(nil)
+        assertTest(appDelegate.settingsPopover == nil, "Preferences cannot open after the main menu starts closing")
     }
 }

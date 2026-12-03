@@ -305,7 +305,6 @@ class RefreshCoordinator {
             if hasFreshUpdates {
                 UserDefaults.standard.set(updatedNotifiedVersions, forKey: "LastNotifiedVersions")
                 UserDefaults.standard.set(true, forKey: "HasUnreadPulse")
-                delegate.updateStatusIcon(hasUpdates: true)
             }
             
             // Ensure the "Refreshing..." status remains visible for at least 1 second 
@@ -326,8 +325,8 @@ class RefreshCoordinator {
             self.isRefreshing = false
             delegate.headerView?.setRefreshing(false)
             delegate.setStatusIconRefreshing(false)
-            if delegate.mainPopover?.isShown == true {
-                delegate.mainPopoverVC?.triggerSheen()
+            if hasFreshUpdates {
+                delegate.updateStatusIcon(hasUpdates: true)
             }
             
             // Release accumulated HTTP connection pools, TLS session tickets,
@@ -344,6 +343,9 @@ class RefreshCoordinator {
             delegate.updatePopularTagsCache()
             delegate.refreshQuickAddState()
             delegate.rebuildMenu(preserveScroll: true)
+            DispatchQueue.main.async { [weak delegate] in
+                delegate?.showRefreshReflection()
+            }
             
             ConfigManager.shared.saveCache(
                 repoCache: delegate.repoCache,

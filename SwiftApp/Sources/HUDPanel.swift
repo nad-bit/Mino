@@ -773,7 +773,10 @@ class HUDPanel: NSPanel {
     
     // MARK: - Public API (Single & Multi-Task)
     
-    func show(title: String, subtitle: String = "", image: NSImage? = nil, duration: TimeInterval? = 3.0) {
+    func show(title: String, subtitle: String = "", image: NSImage? = nil,
+              duration: TimeInterval? = 3.0, above windows: [NSWindow] = []) {
+        let highestPopoverLevel = windows.map { $0.level.rawValue }.max()
+        let presentationLevel = highestPopoverLevel.map { NSWindow.Level(rawValue: max(NSWindow.Level.statusBar.rawValue, $0 + 1)) } ?? .statusBar
         if tasks.isEmpty {
             resetInteraction()
             iconView.image = image
@@ -789,7 +792,7 @@ class HUDPanel: NSPanel {
             subtitleLabel.isHidden = subtitle.isEmpty
             
             renderLayout(animated: false)
-            present(duration: duration)
+            present(duration: duration, level: presentationLevel)
         } else {
             // One-shot toast with ongoing tasks: append as notification task and auto-dismiss
             let id = UUID().uuidString
@@ -798,7 +801,7 @@ class HUDPanel: NSPanel {
             task.isSuccess = true
             
             renderLayout(animated: true)
-            present(duration: nil)
+            present(duration: nil, level: presentationLevel)
             
             task.autoDismissTimer?.invalidate()
             task.autoDismissTimer = Timer.scheduledTimer(withTimeInterval: duration ?? 3.0, repeats: false) { [weak self] _ in
@@ -809,13 +812,14 @@ class HUDPanel: NSPanel {
         }
     }
     
-    func showProgress(id: String? = nil, title: String, subtitle: String = "", image: NSImage? = nil, progress: Double = 0.0) {
+    func showProgress(id: String? = nil, title: String, subtitle: String = "", image: NSImage? = nil, progress: Double = 0.0, onCancel: (() -> Void)? = nil) {
         let taskId = id ?? title
-        _ = registerOrUpdateTask(id: taskId,
-                                 title: title,
-                                 subtitle: subtitle,
-                                 icon: image,
-                                 progress: progress)
+        let task = registerOrUpdateTask(id: taskId,
+                                        title: title,
+                                        subtitle: subtitle,
+                                        icon: image,
+                                        progress: progress)
+        task.onCancel = onCancel
         renderLayout(animated: true)
         present(duration: nil)
     }
@@ -995,6 +999,7 @@ class HUDPanel: NSPanel {
                                         icon: icon,
                                         iconTintColor: .systemOrange,
                                         progress: nil)
+        task.onCancel = nil
         task.isCompleted = true
         task.isSuccess = false
         
@@ -1044,8 +1049,9 @@ class HUDPanel: NSPanel {
         visualEffect.resetCursorRects()
     }
     
-    private func present(duration: TimeInterval?) {
+    private func present(duration: TimeInterval?, level: NSWindow.Level = .statusBar) {
         updateWindowFrame(animated: false)
+        self.level = level
         self.alphaValue = 0.0
         self.orderFrontRegardless()
         

@@ -158,53 +158,68 @@ class RepoCoordinator {
         _ = vc.view
         
         // Show notes popover
-        vc.loadNotes(for: info)
+        vc.loadNotes(for: info, isLoadingBody: !info.hasNotes && info.error == nil)
         popover.contentSize = vc.preferredContentSize
         let edge: NSRectEdge = (view == delegate.statusItem?.button) ? .minY : .minX
         popover.show(relativeTo: view.bounds, of: view, preferredEdge: edge)
         popover.contentViewController?.view.window?.acceptsMouseMovedEvents = true
         popover.contentViewController?.view.window?.makeKey()
         
-        // Fetch the release body & assets asynchronously if body is nil OR if download counts are missing
-        let hasMissingDownloads = info.assets?.contains(where: { !$0.isSourceArchive && $0.downloadCount == nil }) ?? true
-        if info.body == nil || hasMissingDownloads {
-            Task {
-                let details = await GitHubAPI.shared.fetchReleaseDetails(repo: repoName, version: info.version)
-                await MainActor.run {
-                    guard popover.isShown, vc.currentRepoName == repoName else { return }
-                    var updatedInfo = info
-                    if let freshBody = details.body, !freshBody.isEmpty {
-                        updatedInfo.body = freshBody
-                    }
-                    if let freshAssets = details.assets, !freshAssets.isEmpty {
-                        updatedInfo.assets = freshAssets
-                    }
-                    delegate.repoCache[repoName] = updatedInfo
-                    vc.loadNotes(for: updatedInfo, preserveState: true)
-                    ConfigManager.shared.saveCache(repoCache: delegate.repoCache, etags: GitHubAPI.shared.allETags())
-                }
+        fetchNotesDetails(for: info, in: vc, popover: popover)
+    }
+
+    private func fetchNotesDetails(for info: RepoInfo, in vc: ReleaseNotesViewController, popover: NSPopover) {
+        let hasMissingDownloads = info.assets?.contains { !$0.isSourceArchive && $0.downloadCount == nil } ?? true
+        guard !info.hasNotes || hasMissingDownloads else { return }
+        let repoName = info.name
+        Task { [weak delegate, weak vc, weak popover] in
+            let details = await GitHubAPI.shared.fetchReleaseDetails(repo: repoName, version: info.version)
+            guard let delegate, let vc, popover?.isShown == true, vc.currentRepoName == repoName else { return }
+            var updatedInfo = delegate.repoCache[repoName] ?? info
+            guard updatedInfo.version == info.version else { return }
+
+            if let freshBody = details.body, !freshBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                updatedInfo.body = freshBody
             }
+            if let freshAssets = details.assets, !freshAssets.isEmpty {
+                updatedInfo.assets = freshAssets
+            }
+            if updatedInfo != delegate.repoCache[repoName] {
+                delegate.repoCache[repoName] = updatedInfo
+                ConfigManager.shared.saveCache(repoCache: delegate.repoCache, etags: GitHubAPI.shared.allETags())
+            }
+            vc.loadNotes(for: updatedInfo, preserveState: true)
         }
     }
-    
+
     // MARK: - Install
     
     @objc func handleInstallBrewCask(for caskName: String) {
         guard let delegate = delegate else { return }
         
-        // Show installing notification with package icon while Brew works
+        let taskID = UUID().uuidString
+        let request = HomebrewManager.InstallRequest()
         let brewImage = NSImage(systemSymbolName: "mug", accessibilityDescription: nil)
-        HUDPanel.shared.showProgress(id: caskName, title: caskName, subtitle: Translations.get("installingMsg").format(with: ["cask_name": caskName]), image: brewImage, progress: 0.0)
-        
+        HUDPanel.shared.showProgress(id: taskID, title: caskName,
+                                     subtitle: Translations.get("installQueued"), image: brewImage,
+                                     progress: -1, onCancel: {
+            guard request.cancelIfPending() else { return }
+            HUDPanel.shared.showCancellation(id: taskID, title: caskName,
+                                             subtitle: Translations.get("installCancelled"))
+        })
+
+        let installation = HomebrewManager.shared.enqueueInstall(cask: caskName, request: request) {
+            let subtitle = Translations.get("installingMsg").format(with: ["cask_name": caskName])
+            HUDPanel.shared.showProgress(id: taskID, title: caskName, subtitle: subtitle, image: brewImage)
+        }
         Task { [weak delegate] in
-            guard let delegate = delegate else { return }
-            let result = await HomebrewManager.shared.installCask(cask: caskName)
+            guard let result = await installation.value, let delegate = delegate else { return }
             
             if result.success {
                 let msgId = result.message == "alreadyInstalled" ? "alreadyInstalled" : "installComplete"
                 let subtitle = Translations.get(msgId).format(with: ["cask_name": caskName])
                 await MainActor.run {
-                    HUDPanel.shared.showCompletion(id: caskName, title: caskName, subtitle: subtitle, isSuccess: true)
+                    HUDPanel.shared.showCompletion(id: taskID, title: caskName, subtitle: subtitle, isSuccess: true)
                 }
                 
                 // Reveal in Finder
@@ -213,7 +228,7 @@ class RepoCoordinator {
                 // Aborted because Homebrew asked for a password
                 DispatchQueue.main.async {
                     delegate.animateStatusIcon(with: .wiggle)
-                    HUDPanel.shared.removeTask(id: caskName)
+                    HUDPanel.shared.removeTask(id: taskID)
                     let alert = NSAlert()
                     alert.messageText = Translations.get("sudoRequiredTitle")
                     alert.informativeText = Translations.get("sudoRequiredDesc").format(with: ["cask_name": caskName])
@@ -230,12 +245,12 @@ class RepoCoordinator {
                 
                 if isDownloadError {
                     await MainActor.run {
-                        HUDPanel.shared.showCompletion(id: caskName, title: caskName, subtitle: Translations.get("brewDownloadErrorMsg"), isSuccess: false)
+                        HUDPanel.shared.showCompletion(id: taskID, title: caskName, subtitle: Translations.get("brewDownloadErrorMsg"), isSuccess: false)
                     }
                 } else {
                     let subtitle = Translations.get("installFailed").format(with: ["cask_name": caskName])
                     await MainActor.run {
-                        HUDPanel.shared.showCompletion(id: caskName, title: caskName, subtitle: subtitle, isSuccess: false)
+                        HUDPanel.shared.showCompletion(id: taskID, title: caskName, subtitle: subtitle, isSuccess: false)
                     }
                 }
             }
@@ -568,13 +583,14 @@ class RepoCoordinator {
         delegate.rebuildMenu(preserveScroll: true)
         ConfigManager.shared.saveCache(repoCache: delegate.repoCache, etags: GitHubAPI.shared.allETags())
         
-        // If Release Notes popover is currently open for this repo, reload it live
-        if let vc = delegate.releaseNotesPopover?.contentViewController as? ReleaseNotesViewController,
+        if let popover = delegate.releaseNotesPopover, popover.isShown,
+           let vc = popover.contentViewController as? ReleaseNotesViewController,
            vc.currentRepoName == repoName,
            let displayInfo = delegate.repoCache[repoName] {
-            vc.loadNotes(for: displayInfo)
+            vc.loadNotes(for: displayInfo, preserveState: true, isLoadingBody: !displayInfo.hasNotes && displayInfo.error == nil)
+            fetchNotesDetails(for: displayInfo, in: vc, popover: popover)
         }
-        
+
         delegate.animateStatusIcon(with: .bounce)
     }
 }

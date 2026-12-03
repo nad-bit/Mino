@@ -37,107 +37,115 @@ class SettingsView: NSView {
     }
 }
 
-class TextSizePickerView: NSControl {
-    let decButton = NSButton()
-    let valueLabel = NSTextField(labelWithString: "16")
-    let incButton = NSButton()
-    
+private let menuPreferenceSegmentWidth: CGFloat = 38
+
+final class TextSizePickerView: NSSegmentedControl {
+    let valueLabel = NSTextField(labelWithString: "")
     var onDecrease: (() -> Void)?
     var onIncrease: (() -> Void)?
-    
-    override var focusRingType: NSFocusRingType {
-        get { .none }
-        set { }
-    }
-    
-    override var isEnabled: Bool {
-        didSet {
-            decButton.isEnabled = isEnabled
-            incButton.isEnabled = isEnabled
-            valueLabel.textColor = isEnabled ? .labelColor : .disabledControlTextColor
-        }
-    }
-    
-    override var intrinsicContentSize: NSSize {
-        NSSize(width: 114, height: 24)
-    }
-    
+    private let keyboardHighlightLayer = CALayer()
+    private var keyboardHighlightReset: DispatchWorkItem?
+    private(set) var keyboardHighlightedSegment: Int?
+
     override init(frame: NSRect) {
         super.init(frame: frame)
-        setupUI()
+        setupSegments()
     }
-    
+
     required init?(coder: NSCoder) {
         super.init(coder: coder)
-        setupUI()
+        setupSegments()
     }
-    
-    private func setupUI() {
+
+    private func setupSegments() {
+        segmentCount = 3
+        segmentStyle = .rounded
+        trackingMode = .momentary
+        focusRingType = .none
         wantsLayer = true
-        let chevronCfg = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
-        
-        decButton.image = NSImage(systemSymbolName: "chevron.left", accessibilityDescription: "Decrease")?.withSymbolConfiguration(chevronCfg)
-        decButton.bezelStyle = .rounded
-        decButton.controlSize = .regular
-        decButton.focusRingType = .none
-        decButton.target = self
-        decButton.action = #selector(decClicked)
-        decButton.translatesAutoresizingMaskIntoConstraints = false
-        
-        incButton.image = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: "Increase")?.withSymbolConfiguration(chevronCfg)
-        incButton.bezelStyle = .rounded
-        incButton.controlSize = .regular
-        incButton.focusRingType = .none
-        incButton.target = self
-        incButton.action = #selector(incClicked)
-        incButton.translatesAutoresizingMaskIntoConstraints = false
-        
-        valueLabel.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
+        keyboardHighlightLayer.cornerRadius = 5
+        keyboardHighlightLayer.isHidden = true
+        layer?.addSublayer(keyboardHighlightLayer)
+
+        let smallImage = NSImage(systemSymbolName: "textformat", accessibilityDescription: Translations.get("textSizeSmall"))
+        let largeImage = NSImage(systemSymbolName: "textformat", accessibilityDescription: Translations.get("textSizeLarge"))
+        setImage(smallImage?.withSymbolConfiguration(.init(pointSize: 10, weight: .medium)), forSegment: 0)
+        setImage(largeImage?.withSymbolConfiguration(.init(pointSize: 15, weight: .medium)), forSegment: 2)
+        setEnabled(false, forSegment: 1)
+
+        for segment in 0..<segmentCount {
+            setWidth(menuPreferenceSegmentWidth, forSegment: segment)
+        }
+
+        // A separate read-only label keeps the value readable on the inactive middle segment.
         valueLabel.alignment = .center
+        valueLabel.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
         valueLabel.textColor = .labelColor
-        valueLabel.isEditable = false
-        valueLabel.isSelectable = false
-        valueLabel.drawsBackground = false
-        valueLabel.isBezeled = false
+        valueLabel.setAccessibilityLabel(Translations.get("textSizeLabel"))
         valueLabel.translatesAutoresizingMaskIntoConstraints = false
-        
-        let stack = NSStackView(views: [decButton, valueLabel, incButton])
-        stack.orientation = .horizontal
-        stack.alignment = .centerY
-        stack.spacing = 4
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-        
+        addSubview(valueLabel)
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: topAnchor),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
-            widthAnchor.constraint(equalToConstant: 114),
-            heightAnchor.constraint(equalToConstant: 24),
-            decButton.widthAnchor.constraint(equalToConstant: 34),
-            decButton.heightAnchor.constraint(equalToConstant: 24),
-            incButton.widthAnchor.constraint(equalToConstant: 34),
-            incButton.heightAnchor.constraint(equalToConstant: 24),
-            valueLabel.widthAnchor.constraint(equalToConstant: 38)
+            valueLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
+            valueLabel.centerYAnchor.constraint(equalTo: centerYAnchor)
         ])
+
+        target = self
+        action = #selector(segmentPressed)
     }
-    
-    @objc private func decClicked() {
-        onDecrease?()
+
+    @objc private func segmentPressed() {
+        switch selectedSegment {
+        case 0: adjust(by: -1)
+        case 2: adjust(by: 1)
+        default: break
+        }
     }
-    
-    @objc private func incClicked() {
-        onIncrease?()
+
+    func adjust(by delta: Int) {
+        guard isEnabled, isEnabled(forSegment: delta < 0 ? 0 : 2) else { return }
+        if delta < 0 {
+            onDecrease?()
+        } else {
+            onIncrease?()
+        }
     }
-    
+
+    func pressAdjustmentKey(by delta: Int) {
+        let segment = delta < 0 ? 0 : 2
+        guard isEnabled, isEnabled(forSegment: segment) else { return }
+
+        keyboardHighlightReset?.cancel()
+        keyboardHighlightedSegment = segment
+        let visualSegment = userInterfaceLayoutDirection == .rightToLeft ? segmentCount - 1 - segment : segment
+        let width = bounds.width / CGFloat(segmentCount)
+        let frame = CGRect(x: bounds.minX + CGFloat(visualSegment) * width, y: bounds.minY,
+                           width: width, height: bounds.height)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        keyboardHighlightLayer.frame = frame.insetBy(dx: 2, dy: 2)
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            keyboardHighlightLayer.backgroundColor = NSColor.labelColor.withAlphaComponent(0.18).cgColor
+        }
+        keyboardHighlightLayer.isHidden = false
+        CATransaction.commit()
+
+        let reset = DispatchWorkItem { [weak self] in
+            self?.keyboardHighlightedSegment = nil
+            self?.keyboardHighlightLayer.isHidden = true
+            self?.keyboardHighlightReset = nil
+        }
+        keyboardHighlightReset = reset
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: reset)
+        adjust(by: delta)
+    }
+
     func setValue(_ value: Int) {
         valueLabel.stringValue = "\(value)"
     }
-    
+
     func setEnabled(canDecrease: Bool, canIncrease: Bool) {
-        decButton.isEnabled = canDecrease
-        incButton.isEnabled = canIncrease
+        setEnabled(canDecrease, forSegment: 0)
+        setEnabled(canIncrease, forSegment: 2)
     }
 }
 
@@ -220,6 +228,11 @@ class SettingsViewController: NSViewController, NSTextFieldDelegate, OAuthWindow
         self.view.window?.makeFirstResponder(self.view)
     }
     
+    override func viewWillDisappear() {
+        super.viewWillDisappear()
+        flushTextSizeChange()
+    }
+
     // MARK: - Keyboard Navigation (Tab, Arrows, Space, Return)
     
     var focusableControls: [NSControl] {
@@ -267,7 +280,7 @@ class SettingsViewController: NSViewController, NSTextFieldDelegate, OAuthWindow
                 if i == focusedControlIndex {
                     control.layer?.borderWidth = 2.0
                     control.layer?.borderColor = NSColor.controlAccentColor.cgColor
-                    control.layer?.cornerRadius = (control is NSButton || control is NSSwitch || control is TextSizePickerView) ? 6 : 4
+                    control.layer?.cornerRadius = (control is NSButton || control is NSSwitch) ? 6 : 4
                 } else {
                     control.layer?.borderWidth = 0.0
                     control.layer?.borderColor = nil
@@ -342,15 +355,8 @@ class SettingsViewController: NSViewController, NSTextFieldDelegate, OAuthWindow
                 sw.state = (sw.state == .on ? .off : .on)
                 toggleLogin(sw)
                 return true
-            } else if let picker = control as? TextSizePickerView {
-                if picker.incButton.isEnabled {
-                    changeTextSize(delta: 1)
-                    picker.incButton.highlight(true)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                        picker.incButton.highlight(false)
-                    }
-                }
-                return true
+            } else if control is TextSizePickerView {
+                return false
             } else if let seg = control as? NSSegmentedControl {
                 if seg == sortSegment {
                     seg.selectedSegment = (seg.selectedSegment == 0 ? 1 : 0)
@@ -365,13 +371,7 @@ class SettingsViewController: NSViewController, NSTextFieldDelegate, OAuthWindow
             
         case 0: // 'A' key (WASD Left)
             if let picker = control as? TextSizePickerView {
-                if picker.decButton.isEnabled {
-                    changeTextSize(delta: -1)
-                    picker.decButton.highlight(true)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                        picker.decButton.highlight(false)
-                    }
-                }
+                picker.pressAdjustmentKey(by: -1)
                 return true
             } else if let seg = control as? NSSegmentedControl {
                 if seg.selectedSegment > 0 {
@@ -391,13 +391,7 @@ class SettingsViewController: NSViewController, NSTextFieldDelegate, OAuthWindow
             
         case 2: // 'D' key (WASD Right)
             if let picker = control as? TextSizePickerView {
-                if picker.incButton.isEnabled {
-                    changeTextSize(delta: 1)
-                    picker.incButton.highlight(true)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                        picker.incButton.highlight(false)
-                    }
-                }
+                picker.pressAdjustmentKey(by: 1)
                 return true
             } else if let seg = control as? NSSegmentedControl {
                 if seg.selectedSegment < seg.segmentCount - 1 {
@@ -417,13 +411,7 @@ class SettingsViewController: NSViewController, NSTextFieldDelegate, OAuthWindow
             
         case 13: // 'W' key (WASD Up)
             if let picker = control as? TextSizePickerView {
-                if picker.incButton.isEnabled {
-                    changeTextSize(delta: 1)
-                    picker.incButton.highlight(true)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                        picker.incButton.highlight(false)
-                    }
-                }
+                picker.pressAdjustmentKey(by: 1)
                 return true
             } else if let slider = control as? NSSlider {
                 slider.doubleValue = min(slider.maxValue, slider.doubleValue + 1)
@@ -437,13 +425,7 @@ class SettingsViewController: NSViewController, NSTextFieldDelegate, OAuthWindow
             
         case 1: // 'S' key (WASD Down)
             if let picker = control as? TextSizePickerView {
-                if picker.decButton.isEnabled {
-                    changeTextSize(delta: -1)
-                    picker.decButton.highlight(true)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                        picker.decButton.highlight(false)
-                    }
-                }
+                picker.pressAdjustmentKey(by: -1)
                 return true
             } else if let slider = control as? NSSlider {
                 slider.doubleValue = max(slider.minValue, slider.doubleValue - 1)
@@ -551,10 +533,10 @@ class SettingsViewController: NSViewController, NSTextFieldDelegate, OAuthWindow
         layoutSegment.setImage(NSImage(systemSymbolName: "square.grid.2x2", accessibilityDescription: "Cards"), forSegment: 1)
         layoutSegment.setImage(NSImage(systemSymbolName: "tag", accessibilityDescription: "Tags"), forSegment: 2)
         layoutSegment.segmentStyle = .rounded
-        for i in 0..<3 { layoutSegment.setWidth(38, forSegment: i) }
+        for i in 0..<3 { layoutSegment.setWidth(menuPreferenceSegmentWidth, forSegment: i) }
         layoutSegment.target = self
         layoutSegment.action = #selector(layoutChanged(_:))
-        addSettingsRow(to: menuStack, label: layoutLabel, controls: [layoutSegment])
+        addSettingsRow(to: menuStack, label: layoutLabel, controls: [layoutSegment], fillsWidth: true)
         
         // Text Size Picker Row
         let textSizeRowLabel = NSTextField(labelWithString: Translations.get("textSizeLabel"))
@@ -565,7 +547,7 @@ class SettingsViewController: NSViewController, NSTextFieldDelegate, OAuthWindow
         textSizePicker.onIncrease = { [weak self] in
             self?.changeTextSize(delta: 1)
         }
-        addSettingsRow(to: menuStack, label: textSizeRowLabel, controls: [textSizePicker])
+        addSettingsRow(to: menuStack, label: textSizeRowLabel, controls: [textSizePicker], fillsWidth: true)
         
         // Sorting Row
         let sortLabel = NSTextField(labelWithString: Translations.get("sortLabel"))
@@ -903,8 +885,14 @@ class SettingsViewController: NSViewController, NSTextFieldDelegate, OAuthWindow
         let current = Int(ConfigManager.shared.config.menuFontSize ?? Constants.menuBaseFontSize)
         let newValue = max(Int(Constants.menuFontSizeMin), min(Int(Constants.menuFontSizeMax), current + delta))
         guard newValue != current else { return }
-        scheduleTextSizeSave(CGFloat(newValue))
+        ConfigManager.shared.modifyConfig(persist: false) { $0.menuFontSize = CGFloat(newValue) }
         updateTextSizePicker()
+        textSizeSaveWorkItem?.cancel()
+        let workItem = DispatchWorkItem { [weak self] in
+            self?.flushTextSizeChange()
+        }
+        textSizeSaveWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: workItem)
     }
     
     func updateTextSizePicker() {
@@ -916,14 +904,16 @@ class SettingsViewController: NSViewController, NSTextFieldDelegate, OAuthWindow
         )
     }
     
-    private func scheduleTextSizeSave(_ size: CGFloat) {
-        self.isUpdatingSelf = true
-        ConfigManager.shared.config.menuFontSize = size
+    func flushTextSizeChange(rebuildMenu: Bool = true) {
+        guard let workItem = textSizeSaveWorkItem else { return }
+        workItem.cancel()
+        textSizeSaveWorkItem = nil
+        isUpdatingSelf = true
+        defer { isUpdatingSelf = false }
         ConfigManager.shared.saveConfig()
-        if let delegate = NSApp.delegate as? AppDelegate {
-            delegate.rebuildMenu()
+        if rebuildMenu {
+            (NSApp.delegate as? AppDelegate)?.rebuildMenu(preserveScroll: true)
         }
-        self.isUpdatingSelf = false
     }
     
     private func updateIndicatorDaysLabel() {
@@ -945,7 +935,7 @@ class SettingsViewController: NSViewController, NSTextFieldDelegate, OAuthWindow
         return textField
     }
     
-    private func addSettingsRow(to stack: NSStackView, label: NSView, controls: [NSView], subtitle: NSView? = nil) {
+    private func addSettingsRow(to stack: NSStackView, label: NSView, controls: [NSView], subtitle: NSView? = nil, fillsWidth: Bool = false) {
         let row = NSStackView()
         row.orientation = .horizontal
         row.alignment = .centerY
@@ -983,6 +973,9 @@ class SettingsViewController: NSViewController, NSTextFieldDelegate, OAuthWindow
         }
         
         stack.addArrangedSubview(row)
+        if fillsWidth {
+            row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        }
     }
     
     private func createInnerStack() -> NSStackView {

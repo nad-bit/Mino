@@ -2,13 +2,13 @@
 
 At **Mino**, security is not an afterthought or a compliance checklist—it is an intrinsic architectural pillar woven into every data flow, background task, and user interaction.
 
-Because Mino handles user credentials (GitHub Device Flow OAuth), parses rich untrusted content from the web (Release Notes, markdown, images), interacts with the local system via Homebrew, and downloads binaries, we adhere to strict **Defense in Depth** principles. Every boundary where untrusted remote data meets macOS is guarded by multi-layered validation, structural sanitization, and cryptographic guarantees.
+Because Mino handles user credentials (GitHub Device Flow OAuth), parses rich untrusted content from the web (Release Notes, markdown, images), interacts with the local system via Homebrew, and downloads binaries, it adheres to strict **Defense in Depth** principles. Every boundary where untrusted remote data meets macOS is guarded by multi-layered validation, structural sanitization, and cryptographic guarantees.
 
 ---
 
 ## Supported Versions
 
-Only active major and minor releases receive automated security patches and backports. We strongly recommend always running the latest version available.
+Only active major and minor releases receive security patches and backports. Running the latest available version is strongly recommended.
 
 | Version | Supported          | Status |
 | ------- | ------------------ | ------ |
@@ -20,22 +20,18 @@ Only active major and minor releases receive automated security patches and back
 
 ## Reporting a Vulnerability
 
-We deeply appreciate the efforts of security researchers and community members who practice responsible disclosure.
+Mino is developed and maintained as a solo project. External code contributions (pull requests) are not accepted, and there is no bug bounty program.
 
-If you believe you have identified a security vulnerability in Mino:
+However, if you spot a security issue, please report it privately instead of opening a public issue:
 
 1. **Do not disclose the issue publicly** in GitHub Issues, Discussions, or social media.
-2. Submit a private report via **[GitHub Private Vulnerability Reporting](https://github.com/nad-bit/Mino/security/advisories/new)**
+2. Submit a private report via **[GitHub Private Vulnerability Reporting](https://github.com/nad-bit/Mino/security/advisories/new)**.
 3. Please include:
-   - A detailed description of the potential vulnerability.
-   - Exact steps or minimal proof-of-concept (PoC) to reproduce the behavior.
-   - Impact assessment and any suggested remediations.
+   - A clear description of the issue.
+   - Steps or a minimal proof-of-concept (PoC) to reproduce it.
+   - Expected vs. observed impact.
 
-### Response Commitment
-
-- **Acknowledgment**: Within **48 hours** of receiving your report.
-- **Triage & Assessment**: Within **3 to 5 business days**.
-- **Fix & Disclosure**: We coordinate a patched release alongside a public CVE / Security Advisory, giving full attribution and credit to the reporter.
+Reports are reviewed on a best-effort basis with no guaranteed response SLA. Confirmed issues are patched directly by the maintainer in an upcoming release.
 
 ---
 
@@ -74,7 +70,7 @@ Because release notes on GitHub are authored by third parties and rendered in ri
 - **Instant Quarantine & Safe Deletion**: If a checksum mismatch is detected, the compromised artifact is instantly purged from disk, an error HUD alert is triggered, and the download task is terminated before execution.
 - **True Atomic Destination Replacement**: Completed downloads are replaced atomically using macOS `FileManager.replaceItemAt`, eliminating missing-file windows and preserving previous assets if replacement fails.
 - **Isolated Multitasking Identities**: Each download task is isolated by a unique UUID and pre-allocates destination paths atomically to eliminate concurrent collision races.
-- **Task Cancellation Architecture**: The HUD allows safely aborting in-progress direct asset downloads. Homebrew Cask installations are treated as atomic system transactions to prevent corrupting `/Applications` or leaving orphaned disk mounts.
+- **Task Cancellation Architecture**: The HUD allows safely aborting in-progress direct asset downloads as well as queued Homebrew Cask installations before execution begins. Once started, Homebrew Cask installations run as atomic system transactions to avoid corrupting `/Applications` or leaving orphaned disk mounts.
 
 ### 5. Local Storage & Credential Hardening
 - **Keychain Storage**: GitHub Device Flow OAuth tokens are saved securely in the macOS Keychain (`kSecClassGenericPassword`). Tokens are never persisted in plaintext configurations or shell history.
@@ -96,7 +92,7 @@ Because release notes on GitHub are authored by third parties and rendered in ri
 
 ## Automated Verification & Regression Testing
 
-Every commit and build of Mino runs a comprehensive suite of **22 automated verification tests** (`AuditValidationTests.swift`) compiling against production sources. These tests validate:
+Every commit and build of Mino runs a comprehensive suite of **27 automated verification test groups** (`AuditValidationTests.swift`) compiling against production sources. These tests validate:
 
 1. Host whitelist enforcement and regex evasion resistance.
 2. Canonical target sanitization across valid/invalid inputs.
@@ -114,7 +110,3 @@ Run the security test suite locally at any time:
 cd SwiftApp
 ./build.sh --test
 ```
-
----
-
-*Thank you for helping us keep Mino minimal, fast, and secure.*

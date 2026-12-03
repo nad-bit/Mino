@@ -1,4 +1,5 @@
 import Cocoa
+import QuartzCore
 
 class MainPopoverViewController: NSViewController {
     
@@ -761,16 +762,18 @@ class MainPopoverViewController: NSViewController {
     // MARK: - Metal Liquid-Crystal Reflection Effect
     
     /// Coordinates a continuous, liquid-crystal reflection sweeping horizontally from left to right
-    /// across the active windows/views in exactly 1.0 second:
+    /// across the active windows/views using a shared clock and speed:
     /// Notes/Settings (if open) -> Header & Footer in parallel (skipping repo list) -> Beer Handle (if visible).
-    func triggerLiquidGlassReflection(force: Bool = false) {
-        guard force || Constants.sheenEffectEnabled else { return }
+    func triggerLiquidGlassReflection(duration totalDuration: TimeInterval = 1.3, force: Bool = false) {
+        guard totalDuration > 0, force || Constants.sheenEffectEnabled,
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
         guard let appDelegate = appDelegate else { return }
         
         struct Participant {
             let screenMinX: CGFloat
             let screenMaxX: CGFloat
             let localWidth: CGFloat
+            let height: CGFloat
             let sweep: (_ delay: TimeInterval, _ duration: TimeInterval, _ startX: CGFloat, _ endX: CGFloat) -> Void
         }
         
@@ -788,6 +791,7 @@ class MainPopoverViewController: NSViewController {
                 screenMinX: screenRect.minX,
                 screenMaxX: screenRect.maxX,
                 localWidth: notesView.bounds.width,
+                height: notesView.bounds.height,
                 sweep: { delay, dur, startX, endX in
                     notesVC.sweepSheen(delay: delay, duration: dur, startX: startX, endX: endX)
                 }
@@ -803,6 +807,7 @@ class MainPopoverViewController: NSViewController {
                 screenMinX: screenRect.minX,
                 screenMaxX: screenRect.maxX,
                 localWidth: settingsView.bounds.width,
+                height: settingsView.bounds.height,
                 sweep: { delay, dur, startX, endX in
                     settingsVC.sweepSheen(delay: delay, duration: dur, startX: startX, endX: endX)
                 }
@@ -816,6 +821,7 @@ class MainPopoverViewController: NSViewController {
                 screenMinX: screenRect.minX,
                 screenMaxX: screenRect.maxX,
                 localWidth: header.bounds.width,
+                height: header.bounds.height,
                 sweep: { delay, dur, startX, endX in
                     header.sweepSheen(delay: delay, duration: dur, startX: startX, endX: endX)
                 }
@@ -828,6 +834,7 @@ class MainPopoverViewController: NSViewController {
                 screenMinX: screenRect.minX,
                 screenMaxX: screenRect.maxX,
                 localWidth: footer.bounds.width,
+                height: footer.bounds.height,
                 sweep: { delay, dur, startX, endX in
                     footer.sweepSheen(delay: delay, duration: dur, startX: startX, endX: endX)
                 }
@@ -836,11 +843,12 @@ class MainPopoverViewController: NSViewController {
         
         // 3. Rightmost: Beer Handle (ASA), if visible
         if let handle = appDelegate.beerHandle, handle.isCurrentlyVisible {
-            let frame = handle.frame
+            let frame = handle.dockedFrame ?? handle.frame
             participants.append(Participant(
                 screenMinX: frame.minX,
                 screenMaxX: frame.maxX,
                 localWidth: frame.width,
+                height: frame.height,
                 sweep: { delay, dur, startX, endX in
                     handle.sweepSheen(delay: delay, duration: dur, startX: startX, endX: endX)
                 }
@@ -854,8 +862,8 @@ class MainPopoverViewController: NSViewController {
         let totalSpan = globalMaxX - globalMinX
         guard totalSpan > 10 else { return }
         
-        let totalDuration: TimeInterval = 1.0
-        let margin: CGFloat = 110.0
+        let margin = SheenOverlayView.sweepMargin(for: participants.map(\.height).max() ?? 0)
+        let sweepStart = CACurrentMediaTime() + 0.02
         let totalTravel = totalSpan + (2.0 * margin)
         let globalSpeed = totalTravel / CGFloat(totalDuration)
         
@@ -863,7 +871,8 @@ class MainPopoverViewController: NSViewController {
             let localStartX = -margin
             let localEndX = p.localWidth + margin
             
-            let delay = Double(max(0, (p.screenMinX - globalMinX)) / globalSpeed)
+            let startTime = sweepStart + Double((p.screenMinX - globalMinX) / globalSpeed)
+            let delay = startTime - CACurrentMediaTime()
             let duration = Double((p.localWidth + (2.0 * margin)) / globalSpeed)
             
             p.sweep(delay, duration, localStartX, localEndX)
@@ -871,8 +880,8 @@ class MainPopoverViewController: NSViewController {
     }
     
     /// Triggers a liquid-crystal reflection sweep across the active menu components.
-    func triggerSheen(duration: TimeInterval = 1.0, force: Bool = false) {
-        triggerLiquidGlassReflection(force: force)
+    func triggerSheen(duration: TimeInterval = 1.3, force: Bool = false) {
+        triggerLiquidGlassReflection(duration: duration, force: force)
     }
     
     /// Starts the exact 1-minute anchored timer for the liquid crystal reflection while the menu is open.

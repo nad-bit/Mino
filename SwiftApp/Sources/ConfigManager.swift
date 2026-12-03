@@ -237,13 +237,14 @@ class ConfigManager {
         self.token = getTokenFromKeychain()
     }
     
-    /// Atomically mutates the configuration under lock and immediately commits changes to disk.
-    /// Eliminates lost updates during concurrent read-modify-write cycles.
-    func modifyConfig(_ mutation: (inout AppConfig) -> Void) {
+    /// Atomically mutates the configuration under lock and saves it by default.
+    func modifyConfig(persist: Bool = true, _ mutation: (inout AppConfig) -> Void) {
         lock.lock()
         defer { lock.unlock() }
         mutation(&_config)
-        saveConfigLocked()
+        if persist {
+            saveConfigLocked()
+        }
     }
     
     func saveConfig() {

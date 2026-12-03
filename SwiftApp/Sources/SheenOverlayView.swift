@@ -6,7 +6,13 @@ import QuartzCore
 final class SheenOverlayView: NSView {
     
     private let sheenLayer = CAGradientLayer()
-    private var isAnimating = false
+    private static let sweepKey = "liquidCrystalSweep"
+    private static let tilt: CGFloat = 18 * .pi / 180
+    private static var beamWidth: CGFloat { 130 * Constants.menuScale }
+
+    static func sweepMargin(for height: CGFloat) -> CGFloat {
+        (beamWidth / 2 + sin(tilt) * height / 2) / cos(tilt) + 10 * Constants.menuScale
+    }
     
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -33,17 +39,11 @@ final class SheenOverlayView: NSView {
         return nil
     }
     
-    override func layout() {
-        super.layout()
-        if !isAnimating {
-            resetSheenOffscreen()
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil {
+            sheenLayer.removeAnimation(forKey: Self.sweepKey)
         }
-    }
-    
-    private func resetSheenOffscreen() {
-        sheenLayer.opacity = 0
-        sheenLayer.removeAllAnimations()
-        sheenLayer.position = CGPoint(x: -2000, y: -2000)
     }
     
     /// Sweeps a liquid-crystal reflection band across this view.
@@ -53,16 +53,14 @@ final class SheenOverlayView: NSView {
     ///   - startX: Local starting X coordinate for the beam center.
     ///   - endX: Local ending X coordinate for the beam center.
     func sweep(delay: TimeInterval, duration: TimeInterval, startX: CGFloat, endX: CGFloat) {
-        guard bounds.width > 0, bounds.height > 0, duration > 0 else { return }
-        
-        sheenLayer.removeAllAnimations()
-        
-        let beamWidth: CGFloat = 115.0
-        let layerHeight: CGFloat = bounds.height * 1.5 + 160.0
-        
-        sheenLayer.bounds = CGRect(x: 0, y: 0, width: beamWidth, height: layerHeight)
-        // 14-degree forward tilt
-        sheenLayer.transform = CATransform3DMakeRotation(-14.0 * .pi / 180.0, 0, 0, 1)
+        guard window != nil, bounds.width > 0, bounds.height > 0, duration > 0,
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let layerHeight = (bounds.height + Self.beamWidth * sin(Self.tilt)) / cos(Self.tilt)
+        sheenLayer.bounds = CGRect(x: 0, y: 0, width: Self.beamWidth, height: layerHeight)
+        sheenLayer.transform = CATransform3DMakeRotation(-Self.tilt, 0, 0, 1)
         
         let midY = bounds.height / 2.0
         let startPoint = CGPoint(x: startX, y: midY)
@@ -71,70 +69,46 @@ final class SheenOverlayView: NSView {
         sheenLayer.position = startPoint
         sheenLayer.opacity = 0.0
         
-        // Adaptive liquid crystal specular profile for Dark and Light mode (softened Gaussian diffusion)
+        // A narrow highlight with a wider, cool-toned falloff on one side.
         let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let peakAlpha: CGFloat = isDark ? 0.20 : 0.28
-        
+        let contrast: CGFloat = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast ? 0.5 : 1
+        let peakAlpha: CGFloat = (isDark ? 0.16 : 0.20) * contrast
+        let diffuseColor = NSColor(srgbRed: 0.86, green: 0.94, blue: 1, alpha: 1)
         sheenLayer.colors = [
-            NSColor.white.withAlphaComponent(0.0).cgColor,
-            NSColor.white.withAlphaComponent(peakAlpha * 0.03).cgColor,
-            NSColor.white.withAlphaComponent(peakAlpha * 0.12).cgColor,
-            NSColor.white.withAlphaComponent(peakAlpha * 0.35).cgColor,
-            NSColor.white.withAlphaComponent(peakAlpha * 0.75).cgColor,
+            diffuseColor.withAlphaComponent(0).cgColor,
+            diffuseColor.withAlphaComponent(peakAlpha * 0.15).cgColor,
+            diffuseColor.withAlphaComponent(peakAlpha * 0.42).cgColor,
             NSColor.white.withAlphaComponent(peakAlpha).cgColor,
-            NSColor.white.withAlphaComponent(peakAlpha * 0.75).cgColor,
-            NSColor.white.withAlphaComponent(peakAlpha * 0.35).cgColor,
-            NSColor.white.withAlphaComponent(peakAlpha * 0.12).cgColor,
-            NSColor.white.withAlphaComponent(peakAlpha * 0.03).cgColor,
-            NSColor.white.withAlphaComponent(0.0).cgColor
+            diffuseColor.withAlphaComponent(peakAlpha * 0.40).cgColor,
+            diffuseColor.withAlphaComponent(peakAlpha * 0.08).cgColor,
+            diffuseColor.withAlphaComponent(0).cgColor
         ]
-        sheenLayer.locations = [
-            0.0,
-            0.10,
-            0.22,
-            0.36,
-            0.45,
-            0.50,
-            0.55,
-            0.64,
-            0.78,
-            0.90,
-            1.0
-        ]
-        
-        isAnimating = true
-        
-        let now = CACurrentMediaTime()
+        sheenLayer.locations = [0, 0.20, 0.40, 0.52, 0.59, 0.73, 1]
+
         let group = CAAnimationGroup()
-        group.beginTime = now + delay
+        group.beginTime = sheenLayer.convertTime(CACurrentMediaTime() + delay, from: nil)
         group.duration = duration
         group.timingFunction = CAMediaTimingFunction(name: .linear)
-        group.isRemovedOnCompletion = false
-        group.fillMode = .forwards
-        
+
         let posAnim = CABasicAnimation(keyPath: "position")
+        posAnim.duration = duration
         posAnim.fromValue = NSValue(point: startPoint)
         posAnim.toValue = NSValue(point: endPoint)
         
         let opacityAnim = CAKeyframeAnimation(keyPath: "opacity")
+        opacityAnim.duration = duration
         opacityAnim.values = [0.0, 1.0, 1.0, 0.0]
         opacityAnim.keyTimes = [0.0, 0.05, 0.95, 1.0]
         
         group.animations = [posAnim, opacityAnim]
         
-        CATransaction.begin()
-        CATransaction.setCompletionBlock { [weak self] in
-            guard let self = self else { return }
-            self.resetSheenOffscreen()
-            self.isAnimating = false
-        }
-        sheenLayer.add(group, forKey: "liquidCrystalSweep")
+        sheenLayer.add(group, forKey: Self.sweepKey)
         CATransaction.commit()
     }
     
     /// Compatibility helper to trigger a full local sweep across this view.
     func triggerSheen(duration: TimeInterval = 1.0) {
-        let margin: CGFloat = 110.0
+        let margin = Self.sweepMargin(for: bounds.height)
         sweep(delay: 0, duration: duration, startX: -margin, endX: bounds.width + margin)
     }
 }

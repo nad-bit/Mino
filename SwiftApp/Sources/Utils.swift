@@ -85,6 +85,20 @@ class Utils {
     private static let inlineCodeRegex = try? NSRegularExpression(pattern: "`(.*?)`")
     private static let rawHtmlTagRegex = try? NSRegularExpression(pattern: "<[^>]+>")
 
+    static let releaseNotesCSS = """
+    <style>
+      body { margin: 0; padding: 0; }
+      h1, h2, h3, h4, h5, h6 { margin-top: 12px; margin-bottom: 3px; font-weight: bold; }
+      ul, ol { margin-top: 2px; margin-bottom: 6px; padding-left: 18px; }
+      li { margin-top: 1px; margin-bottom: 2px; }
+      p { margin-top: 3px; margin-bottom: 4px; }
+      table { border-collapse: collapse; width: 100%; margin: 8px 0; }
+      th, td { border: 1px solid rgba(128,128,128,0.3); padding: 5px 8px; text-align: left; }
+      th { background-color: rgba(128,128,128,0.15); font-weight: bold; }
+      blockquote { border-left: 3px solid rgba(128,128,128,0.35); margin: 6px 0; padding: 2px 0 2px 10px; color: rgba(128,128,128,0.9); }
+    </style>
+    """
+
     static func convertMarkdownToHTML(_ markdown: String, repo: String? = nil) -> String {
         // Strip HTML comments (such as Sparkle signature warnings) to prevent unclosed comments from breaking HTML parsing
         var cleanedMarkdown = markdown
@@ -92,23 +106,8 @@ class Utils {
             cleanedMarkdown = regex.stringByReplacingMatches(in: cleanedMarkdown, options: [], range: NSRange(location: 0, length: cleanedMarkdown.utf16.count), withTemplate: "")
         }
         
-        // CSS styles for rendering elements with tight, compact spacing
-        let css = """
-        <style>
-          body { margin: 0; padding: 0; }
-          h1, h2, h3, h4, h5, h6 { margin-top: 12px; margin-bottom: 3px; font-weight: bold; }
-          ul, ol { margin-top: 2px; margin-bottom: 6px; padding-left: 18px; }
-          li { margin-top: 1px; margin-bottom: 2px; }
-          p { margin-top: 3px; margin-bottom: 4px; }
-          table { border-collapse: collapse; width: 100%; margin: 8px 0; }
-          th, td { border: 1px solid rgba(128,128,128,0.3); padding: 5px 8px; text-align: left; }
-          th { background-color: rgba(128,128,128,0.15); font-weight: bold; }
-          blockquote { border-left: 3px solid rgba(128,128,128,0.35); margin: 6px 0; padding: 2px 0 2px 10px; color: rgba(128,128,128,0.9); }
-        </style>
-        """
-        
-        var body = css
-        let lines = cleanedMarkdown.components(separatedBy: .newlines)
+        var body = ""
+        let lines = cleanedMarkdown.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: .newlines)
         var inCodeBlock = false
         var inList = false
         var inOrderedList = false
@@ -187,43 +186,28 @@ class Utils {
                 continue
             }
             
-            // Detect table start
             let trimmedLine = line.trimmed()
-            if trimmedLine.hasPrefix("|") && trimmedLine.hasSuffix("|") {
-                var isTable = false
-                if i + 1 < lines.count {
-                    let nextLine = lines[i + 1].trimmed()
-                    if nextLine.hasPrefix("|") && nextLine.hasSuffix("|") {
-                        let stripped = nextLine.replacingOccurrences(of: "|", with: "")
-                                               .replacingOccurrences(of: "-", with: "")
-                                               .replacingOccurrences(of: ":", with: "")
-                                               .replacingOccurrences(of: " ", with: "")
-                        if stripped.isEmpty && nextLine.contains("-") {
-                            isTable = true
-                        }
-                    }
-                }
-                
-                if isTable {
-                    closeListIfNeeded()
-                    inTable = true
-                    tableHeaderCells = parseTableRow(line)
-                    i += 2 // skip header and separator line
-                    continue
-                }
+            let cells = parseTableRow(line)
+            if let cells, i + 1 < lines.count, let delimiters = parseTableRow(lines[i + 1]),
+               delimiters.count == cells.count, delimiters.allSatisfy(isTableDelimiter) {
+                closeListIfNeeded()
+                closeTableIfNeeded()
+                closeBlockquoteIfNeeded()
+                inTable = true
+                tableHeaderCells = cells
+                i += 2
+                continue
             }
-            
+
             if inTable {
-                if trimmedLine.hasPrefix("|") && trimmedLine.hasSuffix("|") {
-                    let cells = parseTableRow(line)
-                    tableRows.append(cells)
+                if let cells {
+                    tableRows.append(tableHeaderCells.indices.map { $0 < cells.count ? cells[$0] : "" })
                     i += 1
                     continue
-                } else {
-                    closeTableIfNeeded()
                 }
+                closeTableIfNeeded()
             }
-            
+
             // Headings
             if trimmedLine.hasPrefix("#") {
                 closeListIfNeeded()
@@ -328,18 +312,56 @@ class Utils {
         return sanitizeHTML(body)
     }
     
-    private static func parseTableRow(_ line: String) -> [String] {
-        let parts = line.split(separator: "|", omittingEmptySubsequences: false)
-        if parts.count <= 1 { return [] }
-        var result: [String] = []
-        let startIndex = line.hasPrefix("|") ? 1 : 0
-        let endIndex = line.hasSuffix("|") ? parts.count - 1 : parts.count
-        for j in startIndex..<endIndex {
-            result.append(String(parts[j]).trimmed())
+    private static func parseTableRow(_ line: String) -> [String]? {
+        let line = line.trimmed()
+        var cells: [String] = []
+        var cell = ""
+        var escaped = false
+        var inCode = false
+        var endsWithPipe = false
+
+        var index = line.startIndex
+        while index < line.endIndex {
+            let character = line[index]
+            if character == "`" && !escaped {
+                if inCode {
+                    inCode = false
+                } else if line[line.index(after: index)...].contains("`") {
+                    inCode = true
+                }
+                cell.append(character)
+                escaped = false
+                endsWithPipe = false
+                index = line.index(after: index)
+                continue
+            }
+
+            endsWithPipe = character == "|" && !escaped && !inCode
+            if endsWithPipe {
+                cells.append(cell.trimmed())
+                cell = ""
+            } else {
+                if character == "|" && escaped {
+                    cell.removeLast()
+                }
+                cell.append(character)
+            }
+            escaped = inCode ? false : (character == "\\" && !escaped)
+            index = line.index(after: index)
         }
-        return result
+
+        guard !cells.isEmpty else { return nil }
+        if line.hasPrefix("|") { cells.removeFirst() }
+        if !endsWithPipe { cells.append(cell.trimmed()) }
+        return cells.isEmpty ? nil : cells
     }
-    
+
+    private static func isTableDelimiter(_ cell: String) -> Bool {
+        let leadingTrimmed = cell.hasPrefix(":") ? cell.dropFirst() : cell[...]
+        let dashes = leadingTrimmed.hasSuffix(":") ? leadingTrimmed.dropLast() : leadingTrimmed
+        return !dashes.isEmpty && dashes.allSatisfy { $0 == "-" }
+    }
+
     private static func processInlineMarkdown(_ text: String, repo: String? = nil) -> String {
         var result = text
         

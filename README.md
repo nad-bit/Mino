@@ -30,12 +30,12 @@
 - **🎯 Multi-Hunt Window**: The floating "Add Repositories..." window acts as a persistent tracking hub. Keep it open while you browse Safari, and simply hit `CMD+C` on sequential GitHub URLs. Mino automatically sniffs your clipboard and queues them up for rapid batch-ingestion without ever losing focus.
 - **📂 Quick Reveal**: After installing a Cask, the app reveals the application in Finder
 - **🔐 Hardened Security & Resilience**: GitHub OAuth tokens stored in macOS Keychain with minimal scopes (`""`), strict domain allowlist validation, atomic configuration persistence, link protocol isolation, and SHA-256 asset verification (see [SECURITY.md](SECURITY.md))
-- **💾 Persistent Disk Cache & 0 ms Cold Starts**: Instant launch even with 900+ repositories. Full release metadata and HTTP ETags are persisted to disk (`~/.config/Mino/cache.json`), rendering the entire menu and release notes immediately without cold-start network bursts
+- **💾 Persistent Disk Cache**: Instant launch even with 713+ repositories. Full release metadata and HTTP ETags are persisted to disk (`~/.config/Mino/cache.json`), rendering the entire menu and release notes immediately without cold-start network bursts
 - **🛡 Smart Launch & HTTP 304 Rate Limit Shield**: Unconditional startup refreshes are eliminated. Unchanged repositories respond with `304 Not Modified` via conditional `ETag` headers, consuming **0 units** of your GitHub API quota
 - **⚡️ Deep Linking (`mino://`)**: Native URL scheme integration for adding repos/casks (`mino://add/...`), launching notes directly from PopClip/Raycast (`mino://notes/...`), and toggling decorative UI accents (`mino://handle`)
 - **★ Favorites**: Right-click any repository (or hit `CMD + S`) to mark it as a favorite. A gold ★ appears inline — toggles instantly without closing the menu.
-- **🎮 Dual-Player Keyboard Navigation**: Full, conflict-free keyboard navigation. Use Arrow keys and `ENTER`/`SPACE` for the main repository list (Player 1), and `WASD`, `SPACE`, and `TAB` for secondary panels (Preferences & Release Notes) simultaneously without modal locking.
-- **✨ Metal Liquid-Crystal Reflection**: Continuous horizontal sheen animation across header, footer, release notes, preferences, and beer mug handle synchronized at 1-minute intervals (toggle with `CMD + L`).
+- **🎮 Dual-Player Keyboard Navigation**: Full, conflict-free keyboard navigation. Use Arrow keys and `ENTER` for the main repository list (Player 1), and `WASD`, `TAB`, and `SPACE` for secondary panels (Preferences & Release Notes) simultaneously without modal locking.
+- **✨ Liquid-Crystal Reflection**: Continuous horizontal sheen animation across header, footer, release notes, preferences, and beer mug handle synchronized at 1-minute intervals (toggle with `CMD + L`).
 - **🌍 Localized**: English, Spanish, French, German, Italian, Portuguese, Mandarin Chinese, Hindi, Arabic, Russian, and Japanese with automatic system detection
 - **🔄 Auto-Start**: Launch at login via native macOS LaunchAgent
 - **🎨 Light & Dark Mode**: Full support, including a forced-dark HUD panel for notifications
@@ -172,7 +172,7 @@ Mino adheres to strict defense-in-depth principles across authentication, networ
 - **Rate Limit Isolation & Quota Conservation**: Rate limit tracking strictly segregates unauthenticated IP-based quotas (60 req/hr) from authenticated user quotas (5,000 req/hr), purging stale state on token transitions and throttling UI hover updates with a 3-second cooldown to avoid wasteful quota consumption.
 - **Streaming Cryptographic Hashes**: Incorporates `Utils.computeSHA256` via Apple's `CryptoKit` with 64KB chunked streaming to verify file integrity with $O(1)$ memory consumption.
 - **Resource Protection & Memory Guards**: Remote release images are capped at 10 MB in memory, and the local disk cache (`~/Library/Caches/com.nad.mino/ReleaseImages`) is managed with automated background LRU pruning (150 MB quota / 30-day TTL).
-- **Automated Verification Suite (24 Comprehensive Audit Tests)**: All security controls, host allowlists, URL regexes, decompression bomb guards, HTML sanitizers, multi-language localization integrity, cryptographic asset checksum validation, persistent cache serialization, ETag restoration, atomic download replacement, POSIX permissions, and dual-player keyboard navigation routines are verified via automated tests in `SwiftApp/Tests/AuditValidationTests.swift` compiled directly against production sources (`./build.sh --test`).
+- **Automated Verification Suite (27 Comprehensive Audit Test Groups)**: All security controls, host allowlists, URL regexes, decompression bomb guards, HTML sanitizers, multi-language localization integrity, cryptographic asset checksum validation, persistent cache serialization, ETag restoration, atomic download replacement, POSIX permissions, and dual-player keyboard navigation routines are verified via automated tests in `SwiftApp/Tests/AuditValidationTests.swift` compiled directly against production sources (`./build.sh --test`).
 
 ## Configuration & Cache
 
@@ -222,7 +222,7 @@ Mino features a conflict-free dual-player control scheme so you can interact wit
 **Player 1 — Main Menu & Repositories:**
 - `↑` / `↓`: Move selection up and down the repository list
 - `←` / `→`: Cycle through inline action buttons on the selected repository
-- `ENTER` / `SPACE`: Trigger the focused inline action button, or open the repository on GitHub if no button is focused
+- `ENTER`: Trigger the focused inline action button, or open the repository on GitHub if no button is focused
 - `TAB`: Switch focus between Search field and Repository list
 
 **Player 2 — Preferences & Release Notes Secondary Panels:**

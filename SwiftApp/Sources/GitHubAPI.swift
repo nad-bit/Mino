@@ -210,37 +210,10 @@ class GitHubAPI {
         return dir.appendingPathComponent(safeName)
     }
     
-    /// Checks ONLY the in-memory RAM cache (instant, zero I/O, safe for MainActor).
-    func getRAMCachedImage(from urlString: String) -> NSImage? {
-        let key = urlString as NSString
-        return ramImageCache.object(forKey: key)
+    func getRAMCachedImage(from urlString: String, displayWidth: Int) -> NSImage? {
+        ramImageCache.object(forKey: "\(displayWidth):\(urlString)" as NSString)
     }
-    
-    /// Synchronously checks RAM and Disk cache for an image.
-    /// Returns the NSImage if cached, or nil if network download is required.
-    func getCachedImage(from urlString: String) -> NSImage? {
-        let key = urlString as NSString
-        if let cached = ramImageCache.object(forKey: key) {
-            return cached
-        }
-        if let fileURL = diskCacheURL(for: urlString),
-           let data = try? Data(contentsOf: fileURL),
-           let image = GitHubAPI.safeDecodeImage(from: data) {
-            let cost = Int(image.size.width * image.size.height * 4)
-            ramImageCache.setObject(image, forKey: key, cost: cost)
-            return image
-        }
-        return nil
-    }
-    
-    /// Synchronously returns local disk cache file URL if cached on disk, nil otherwise.
-    /// Fast file existence check (metadata only) without reading or decoding image bytes.
-    func getCachedLocalImageURL(from urlString: String) -> URL? {
-        guard let fileURL = diskCacheURL(for: urlString),
-              FileManager.default.fileExists(atPath: fileURL.path) else { return nil }
-        return fileURL
-    }
-    
+
     /// Strict exact allowlist for hosts eligible to receive sensitive tokens.
     /// Eliminates wildcard trusts (*.github.com / *.githubusercontent.com) for defense-in-depth.
     static let exactTrustedHosts: Set<String> = [
@@ -258,7 +231,7 @@ class GitHubAPI {
     /// Safely inspects image dimensions and pixels via CGImageSource before full bitmap allocation
     /// to prevent decompression bomb memory spikes. Enforces max dimension <= 4096px and max pixels <= 16 MP.
     /// Also supports vector image formats (SVG) with payload size guards and PDF bounding checks across all pages.
-    static func safeDecodeImage(from data: Data, maxPixelDimension: CGFloat = 4096, maxPixelArea: CGFloat = 16_777_216) -> NSImage? {
+    static func safeDecodeImage(from data: Data, maxPixelDimension: CGFloat = 4096, maxPixelArea: CGFloat = 16_777_216, displayWidth: Int? = nil) -> NSImage? {
         // 1. Check raster image formats (PNG, JPEG, GIF, TIFF, WebP) via CGImageSource
         if let source = CGImageSourceCreateWithData(data as CFData, nil),
            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] {
@@ -270,6 +243,31 @@ class GitHubAPI {
                   height <= maxPixelDimension,
                   (width * height) <= maxPixelArea else {
                 return nil
+            }
+            if let displayWidth, displayWidth > 0, CGImageSourceGetCount(source) <= 1 {
+                let orientation = properties[kCGImagePropertyOrientation] as? UInt32 ?? 1
+                let swapsAxes = orientation >= 5 && orientation <= 8
+                let orientedWidth = swapsAxes ? height : width
+                let targetWidth = CGFloat(displayWidth)
+                let longestEdge = max(width, height)
+                let thumbnailEdge = longestEdge * targetWidth / orientedWidth
+                if thumbnailEdge < longestEdge {
+                    let options: [CFString: Any] = [
+                        kCGImageSourceCreateThumbnailFromImageAlways: true,
+                        kCGImageSourceThumbnailMaxPixelSize: Int(ceil(thumbnailEdge)),
+                        kCGImageSourceCreateThumbnailWithTransform: true
+                    ]
+                    guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+                    // Preserve the original layout size and orientation while keeping a smaller bitmap.
+                    let displayScale = longestEdge / CGFloat(max(thumbnail.width, thumbnail.height))
+                    let size = NSSize(width: CGFloat(thumbnail.width) * displayScale,
+                                      height: CGFloat(thumbnail.height) * displayScale)
+                    let bitmap = NSBitmapImageRep(cgImage: thumbnail)
+                    bitmap.size = size
+                    let image = NSImage(size: size)
+                    image.addRepresentation(bitmap)
+                    return image
+                }
             }
             return NSImage(data: data)
         }
@@ -404,66 +402,52 @@ class GitHubAPI {
         }
     }
     
-    /// Fetches an image (with authentication) and saves it to local disk cache,
-    /// returning the file:// URL so WebKit/Cocoa HTML parsers can render it natively from disk.
-    func fetchLocalImageURL(from urlString: String) async -> URL? {
-        let key = urlString as NSString
-        guard let fileURL = diskCacheURL(for: urlString) else { return nil }
-        
-        // 1. If file already exists on disk and is a valid image
-        if FileManager.default.fileExists(atPath: fileURL.path),
-           let data = try? Data(contentsOf: fileURL),
-           let image = GitHubAPI.safeDecodeImage(from: data) {
-            let cost = Int(image.size.width * image.size.height * 4)
-            ramImageCache.setObject(image, forKey: key, cost: cost)
-            return fileURL
+    /// Returns the decoded image directly. Cache eviction never invalidates a successful load.
+    func fetchImage(from urlString: String, displayWidth: Int) async -> NSImage? {
+        if let cached = getRAMCachedImage(from: urlString, displayWidth: displayWidth) {
+            return cached
         }
-        
-        // 2. Download asynchronously. Remote images are public CDN assets and must NOT receive Authorization headers.
-        guard let url = URL(string: urlString) else { return nil }
-        
+        guard !Task.isCancelled,
+              let url = URL(string: urlString),
+              let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else { return nil }
+
+        let fileURL = diskCacheURL(for: urlString)
+        let maxImageBytes = 10 * 1024 * 1024
+        if let fileURL,
+           let data = try? Data(contentsOf: fileURL),
+           data.count <= maxImageBytes,
+           let image = Self.safeDecodeImage(from: data, displayWidth: displayWidth) {
+            cacheImage(image, for: urlString, displayWidth: displayWidth)
+            return image
+        }
+
+        // Release images may be on third-party hosts. Keep these requests unauthenticated.
         var request = URLRequest(url: url)
-        request.timeoutInterval = 15.0
+        request.timeoutInterval = 15
         request.setValue(Constants.userAgent, forHTTPHeaderField: "User-Agent")
-        
         do {
             let (data, response) = try await session.data(for: request)
-            guard let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) else {
-                return nil
+            guard !Task.isCancelled,
+                  let response = response as? HTTPURLResponse, (200...299).contains(response.statusCode),
+                  data.count <= maxImageBytes,
+                  let image = Self.safeDecodeImage(from: data, displayWidth: displayWidth) else { return nil }
+            if let fileURL {
+                try? data.write(to: fileURL, options: .atomic)
             }
-            
-            // Limit image size to 10 MB and validate dimensions to prevent decompression bombs
-            let maxImageBytes = 10 * 1024 * 1024
-            guard data.count <= maxImageBytes,
-                  let image = GitHubAPI.safeDecodeImage(from: data) else {
-                return nil
-            }
-            
-            // Save to Disk cache
-            try? data.write(to: fileURL, options: .atomic)
-            
-            // Save to RAM cache
-            let cost = Int(image.size.width * image.size.height * 4)
-            ramImageCache.setObject(image, forKey: key, cost: cost)
-            
-            return fileURL
+            cacheImage(image, for: urlString, displayWidth: displayWidth)
+            return image
         } catch {
             return nil
         }
     }
-    
-    /// Fetches an image asynchronously leveraging a 2-tier cache (RAM NSCache + Disk Cache).
-    func fetchImage(from urlString: String) async -> NSImage? {
-        let key = urlString as NSString
-        if let cached = ramImageCache.object(forKey: key) {
-            return cached
+
+    private func cacheImage(_ image: NSImage, for urlString: String, displayWidth: Int) {
+        let cost = image.representations.reduce(0) { cost, representation in
+            cost + max(0, representation.pixelsWide) * max(0, representation.pixelsHigh) * 4
         }
-        if let _ = await fetchLocalImageURL(from: urlString) {
-            return ramImageCache.object(forKey: key)
-        }
-        return nil
+        ramImageCache.setObject(image, forKey: "\(displayWidth):\(urlString)" as NSString, cost: cost)
     }
-    
+
     private init() {
         self._session = URLSession(configuration: GitHubAPI.makeConfiguration())
         self.pruneDiskCacheIfNeeded()
@@ -715,12 +699,26 @@ class GitHubAPI {
         }
     }
     
+    private static func encodedTagPath(_ tag: String) -> String? {
+        tag.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "%?#")))
+    }
+
+    private func notesForRelease(_ json: [String: Any], repo: String, tag: String?, headers: [String: String]) async -> String? {
+        let body = json["body_html"] as? String ?? json["body"] as? String
+        if let body, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return body
+        }
+        guard let tag else { return nil }
+        return try? await fetchTagCommitMessage(repo: repo, tag: tag, headers: headers)
+    }
+
     /// Fetches the commit message associated with a tag.
     /// GitHub shows this on the release page when the release body is empty.
     /// Supports both lightweight tags (commit) and annotated tags (tag → commit).
     private func fetchTagCommitMessage(repo: String, tag: String, headers: [String: String]) async throws -> String? {
         // 1. Resolve the tag ref to get the object it points to
-        guard let refURL = URL(string: "\(Constants.githubAPIBaseURL)/repos/\(repo)/git/ref/tags/\(tag)") else { return nil }
+        guard let path = Self.encodedTagPath(tag),
+              let refURL = URL(string: "\(Constants.githubAPIBaseURL)/repos/\(repo)/git/ref/tags/\(path)") else { return nil }
         var refRequest = URLRequest(url: refURL)
         headers.forEach { refRequest.setValue($1, forHTTPHeaderField: $0) }
         
@@ -785,8 +783,8 @@ class GitHubAPI {
         }
         
         // 1. Try the pinned version first (matches what the menu displays)
-        if let tag = version {
-            let endpoint = "\(Constants.githubAPIBaseURL)/repos/\(repo)/releases/tags/\(tag)"
+        if let tag = version, let path = Self.encodedTagPath(tag) {
+            let endpoint = "\(Constants.githubAPIBaseURL)/repos/\(repo)/releases/tags/\(path)"
             if let url = URL(string: endpoint) {
                 var request = URLRequest(url: url)
                 headers.forEach { request.setValue($1, forHTTPHeaderField: $0) }
@@ -806,47 +804,42 @@ class GitHubAPI {
                     if httpResponse.statusCode == 200,
                        let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
                         
-                        let rawBody = json["body_html"] as? String ?? json["body"] as? String
-                        if let body = rawBody, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            return body
-                        }
-                        
-                        // GitHub shows the tag commit message when body is empty
-                        if let tagName = json["tag_name"] as? String {
-                            return try? await fetchTagCommitMessage(repo: repo, tag: tagName, headers: headers)
-                        }
+                        return await notesForRelease(json, repo: repo, tag: json["tag_name"] as? String ?? tag, headers: headers)
                     }
                 }
             }
         }
         
         // 2. Fallback: fetch the latest commit message (for repos tracked by commit SHA)
-        if let url = URL(string: "\(Constants.githubAPIBaseURL)/repos/\(repo)/commits?per_page=1") {
-            var request = URLRequest(url: url)
-            headers.forEach { request.setValue($1, forHTTPHeaderField: $0) }
-            
-            if let (data, response) = try? await session.data(for: request),
-               let httpResponse = response as? HTTPURLResponse {
-                let wasAuth = headers["Authorization"] != nil
-                recordRateLimit(from: httpResponse, wasAuthenticated: wasAuth)
-                
-                if httpResponse.statusCode == 403 {
-                    return parse403Error(response: httpResponse, data: data).localizedDescription
-                } else if httpResponse.statusCode == 429 {
-                    return Translations.get("apiTooManyRequests")
-                }
-                
-                if httpResponse.statusCode == 200,
-                   let jsonArray = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
-                   let firstCommit = jsonArray.first,
-                   let commitInfo = firstCommit["commit"] as? [String: Any],
-                   let message = commitInfo["message"] as? String,
-                   !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    return message
-                }
+        return await fetchLatestCommitMessage(repo: repo, version: version, headers: headers)
+    }
+
+    private func fetchLatestCommitMessage(repo: String, version: String?, headers: [String: String]) async -> String? {
+        guard let url = URL(string: "\(Constants.githubAPIBaseURL)/repos/\(repo)/commits?per_page=1") else { return nil }
+        var request = URLRequest(url: url)
+        headers.forEach { request.setValue($1, forHTTPHeaderField: $0) }
+
+        if let (data, response) = try? await session.data(for: request),
+           let httpResponse = response as? HTTPURLResponse {
+            let wasAuth = headers["Authorization"] != nil
+            recordRateLimit(from: httpResponse, wasAuthenticated: wasAuth)
+
+            if httpResponse.statusCode == 403 {
+                return parse403Error(response: httpResponse, data: data).localizedDescription
+            } else if httpResponse.statusCode == 429 {
+                return Translations.get("apiTooManyRequests")
+            }
+
+            if httpResponse.statusCode == 200,
+               let jsonArray = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
+               let firstCommit = jsonArray.first,
+               version == nil || (firstCommit["sha"] as? String).map({ String($0.prefix(7)) == version }) == true,
+               let commitInfo = firstCommit["commit"] as? [String: Any],
+               let message = commitInfo["message"] as? String,
+               !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return message
             }
         }
-        
         return nil
     }
     
@@ -861,8 +854,8 @@ class GitHubAPI {
             wasAuth = true
         }
         
-        if let tag = version {
-            let endpoint = "\(Constants.githubAPIBaseURL)/repos/\(repo)/releases/tags/\(tag)"
+        if let tag = version, let path = Self.encodedTagPath(tag) {
+            let endpoint = "\(Constants.githubAPIBaseURL)/repos/\(repo)/releases/tags/\(path)"
             if let url = URL(string: endpoint) {
                 var request = URLRequest(url: url)
                 headers.forEach { request.setValue($1, forHTTPHeaderField: $0) }
@@ -879,17 +872,9 @@ class GitHubAPI {
                     
                     if httpResponse.statusCode == 200,
                        let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                        let rawBody = json["body_html"] as? String ?? json["body"] as? String
-                        let assets = GitHubAPI.parseReleaseAssets(from: json, repo: repo, tag: tag, releaseBody: rawBody)
-                        if let body = rawBody, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            return (body, assets)
-                        }
-                        
-                        if let tagName = json["tag_name"] as? String {
-                            let msg = try? await fetchTagCommitMessage(repo: repo, tag: tagName, headers: headers)
-                            return (msg, assets)
-                        }
-                        return (nil, assets)
+                        let assets = Self.parseReleaseAssets(from: json, repo: repo, tag: tag, releaseBody: json["body"] as? String)
+                        let body = await notesForRelease(json, repo: repo, tag: json["tag_name"] as? String ?? tag, headers: headers)
+                        return (body, assets)
                     }
                 }
             }
@@ -905,19 +890,16 @@ class GitHubAPI {
                 recordRateLimit(from: httpResponse, wasAuthenticated: wasAuth)
                 
                 if httpResponse.statusCode == 200,
-                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                    let rawBody = json["body_html"] as? String ?? json["body"] as? String
-                    let tag = version ?? json["tag_name"] as? String
-                    let assets = GitHubAPI.parseReleaseAssets(from: json, repo: repo, tag: tag, releaseBody: rawBody)
-                    if let body = rawBody, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        return (body, assets)
-                    }
-                    return (nil, assets)
+                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let tag = json["tag_name"] as? String, version == nil || version == tag {
+                    let assets = Self.parseReleaseAssets(from: json, repo: repo, tag: tag, releaseBody: json["body"] as? String)
+                    let body = await notesForRelease(json, repo: repo, tag: tag, headers: headers)
+                    return (body, assets)
                 }
             }
         }
         
-        let fallbackBody = await fetchReleaseBody(repo: repo, version: version)
+        let fallbackBody = await fetchLatestCommitMessage(repo: repo, version: version, headers: headers)
         return (fallbackBody, nil)
     }
     
@@ -1052,6 +1034,8 @@ class GitHubAPI {
             print("Warning: Failed to set quarantine properties on downloaded asset: \(error)")
         }
         
+        try Task.checkCancellation()
+
         // True atomic destination replacement on macOS: avoids leaving a missing destination gap
         if fileManager.fileExists(atPath: destinationURL.path) {
             _ = try fileManager.replaceItemAt(destinationURL, withItemAt: tempURL, backupItemName: nil, options: .withoutDeletingBackupItem)

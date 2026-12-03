@@ -7,6 +7,7 @@ class BeerHandlePanel: NSPanel {
     
     private let handleView: BeerHandleView
     private(set) var isCurrentlyVisible = false
+    private(set) var dockedFrame: NSRect?
     private var appearanceObserver: NSKeyValueObservation?
     
     init() {
@@ -93,8 +94,11 @@ class BeerHandlePanel: NSPanel {
         let handleY = scrollAreaScreenY + Constants.beerHandleVerticalInset
         
         let handleFrame = NSRect(x: handleX, y: handleY, width: handleWidth, height: handleHeight)
-        self.setFrame(handleFrame, display: true)
-        handleView.frame = NSRect(x: 0, y: 0, width: handleWidth, height: handleHeight)
+        if !isCurrentlyVisible || dockedFrame != handleFrame {
+            dockedFrame = handleFrame
+            self.setFrame(handleFrame, display: true)
+            handleView.frame = NSRect(x: 0, y: 0, width: handleWidth, height: handleHeight)
+        }
         syncAppearance(with: popoverWindow.effectiveAppearance)
         handleView.needsDisplay = true
         return true
@@ -132,7 +136,7 @@ class BeerHandlePanel: NSPanel {
             
         case .slide:
             // Start offset to the right by handleWidth, then slide in
-            let finalFrame = self.frame
+            let finalFrame = dockedFrame ?? frame
             var startFrame = finalFrame
             startFrame.origin.x += Constants.beerHandleWidth + 5
             self.setFrame(startFrame, display: false)
@@ -209,6 +213,7 @@ class BeerHandlePanel: NSPanel {
     
     /// Sweeps a liquid-crystal reflection band across the beer handle.
     func sweepSheen(delay: TimeInterval, duration: TimeInterval, startX: CGFloat, endX: CGFloat) {
+        handleView.layoutSubtreeIfNeeded()
         handleView.sweepSheen(delay: delay, duration: duration, startX: startX, endX: endX)
     }
 }

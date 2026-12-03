@@ -2,14 +2,9 @@ import Cocoa
 
 class ResponsiveImageAttachment: NSTextAttachment {
     override func attachmentBounds(for textContainer: NSTextContainer?, proposedLineFragment lineFrag: NSRect, glyphPosition position: CGPoint, characterIndex charIndex: Int) -> NSRect {
-        guard let image = self.image else {
-            return super.attachmentBounds(for: textContainer, proposedLineFragment: lineFrag, glyphPosition: position, characterIndex: charIndex)
-        }
-        
-        // If the attachment has explicit bounds (e.g., set by WebKit from HTML width/height attributes), respect them.
-        // Otherwise, use the intrinsic size of the raw image.
-        let baseSize = (self.bounds.width > 0 && self.bounds.height > 0) ? self.bounds.size : image.size
-        
+        // Explicit sizes reserve space while an image is loading.
+        let baseSize = (bounds.width > 0 && bounds.height > 0) ? bounds.size : image?.size ?? NSSize(width: 1, height: 1)
+
         // Use textContainer width, fallback to the line fragment width
         let containerWidth = textContainer?.size.width ?? lineFrag.width
         let maxWidth = max(containerWidth, 0)
@@ -219,6 +214,15 @@ class ReleaseNotesViewController: NSViewController, NSTextViewDelegate {
     private var savedScrollOrigin: NSPoint?
     private var savedAssetsScrollOrigin: NSPoint?
     
+    private struct NotesImage {
+        let url: String
+        let marker: String
+        let size: NSSize
+    }
+
+    private typealias ImageSlot = (range: NSRange, size: NSSize)
+    private var imageLoadTask: Task<Void, Never>?
+
     // Liquid-crystal reflection overlay
     private let sheenOverlay = SheenOverlayView()
     
@@ -654,7 +658,7 @@ class ReleaseNotesViewController: NSViewController, NSTextViewDelegate {
         }
     }
     
-    func loadNotes(for info: RepoInfo, preserveState: Bool = false) {
+    func loadNotes(for info: RepoInfo, preserveState: Bool = false, isLoadingBody: Bool = false) {
         let previousSegment = preserveState ? modeSegmentedControl.selectedSegment : 0
         self.savedScrollOrigin = preserveState ? textView.enclosingScrollView?.contentView.bounds.origin : nil
         self.savedAssetsScrollOrigin = preserveState ? assetsScrollView.contentView.bounds.origin : nil
@@ -739,125 +743,33 @@ class ReleaseNotesViewController: NSViewController, NSTextViewDelegate {
         populateAssetsCard(assets: info.assets)
         
         // --- TEXT BODY (Markdown & HTML) ---
-        let isLoading = info.body == nil && info.error == nil
-        let hasContent = info.body != nil && !info.body!.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         var rawBody: String
-        if isLoading {
+        if isLoadingBody && !info.hasNotes {
             rawBody = Translations.get("loading")
-        } else if hasContent {
-            rawBody = info.body!
+        } else if info.hasNotes, let body = info.body {
+            rawBody = body
         } else {
             rawBody = Translations.get("noNotes")
         }
         rawBody = rawBody.replacingOccurrences(of: "\r\n", with: "\n")
         
-        // Extract all image URLs (Markdown ![alt](url) and HTML <img>)
-        // We collect them IN ORDER so the index matches the attachment order
-        // created by the HTML parser.
-        var imageURLsOrdered: [(raw: String, full: String)] = []
-        var seenURLs: Set<String> = []
-        
-        // Markdown images: ![alt](url)
-        let mdPattern = "!\\[[^\\]]*\\]\\(([^\\)]+)\\)"
-        if let mdRegex = try? NSRegularExpression(pattern: mdPattern) {
-            let matches = mdRegex.matches(in: rawBody, options: [], range: NSRange(location: 0, length: rawBody.utf16.count))
-            for match in matches {
-                if let urlRange = Range(match.range(at: 1), in: rawBody) {
-                    let raw = String(rawBody[urlRange]).trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !seenURLs.contains(raw) {
-                        seenURLs.insert(raw)
-                        var full = raw
-                        if !full.hasPrefix("http://") && !full.hasPrefix("https://") {
-                            full = full.hasPrefix("/") ? "https://github.com\(full)" : "https://github.com/\(info.name)/raw/HEAD/\(full)"
-                        }
-                        imageURLsOrdered.append((raw: raw, full: full))
-                    }
-                }
-            }
-        }
-        
-        // HTML images: <img src="url">
-        let htmlPattern = "<img[^>]+src=[\"']([^\"']+)[\"']"
-        if let htmlRegex = try? NSRegularExpression(pattern: htmlPattern, options: .caseInsensitive) {
-            let matches = htmlRegex.matches(in: rawBody, options: [], range: NSRange(location: 0, length: rawBody.utf16.count))
-            for match in matches {
-                if let srcRange = Range(match.range(at: 1), in: rawBody) {
-                    let raw = String(rawBody[srcRange]).trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !seenURLs.contains(raw) {
-                        seenURLs.insert(raw)
-                        var full = raw
-                        if !full.hasPrefix("http://") && !full.hasPrefix("https://") {
-                            full = full.hasPrefix("/") ? "https://github.com\(full)" : "https://github.com/\(info.name)/raw/HEAD/\(full)"
-                        }
-                        imageURLsOrdered.append((raw: raw, full: full))
-                    }
-                }
-            }
-        }
-        
-        // Fast path: Synchronously check in-memory RAM cache only (0ms I/O on MainActor)
-        var initialPreloaded: [String: NSImage] = [:]
-        var uncachedEntries: [(raw: String, full: String)] = []
-        
-        for entry in imageURLsOrdered {
-            if let cached = GitHubAPI.shared.getRAMCachedImage(from: entry.full) {
-                initialPreloaded[entry.raw] = cached
-                initialPreloaded[entry.full] = cached
-            } else {
-                uncachedEntries.append(entry)
-            }
-        }
-        
-        // Render initial body (renders text immediately without blocking on image file reads or decodes)
-        renderNotesBody(bodyText: rawBody, info: info, preloadedImages: initialPreloaded)
-        
-        // Asynchronously resolve disk cache hits and download any missing images in background
-        if !uncachedEntries.isEmpty {
-            let repoName = info.name
-            Task { [weak self] in
-                var preloaded = initialPreloaded
-                
-                // Concurrently fetch missing images using a bounded TaskGroup (up to 4 concurrent downloads)
-                let maxConcurrentDownloads = min(4, uncachedEntries.count)
-                var entryIterator = uncachedEntries.makeIterator()
-                
-                await withTaskGroup(of: (String, String, Bool).self) { group in
-                    for _ in 0..<maxConcurrentDownloads {
-                        guard let entry = entryIterator.next() else { break }
-                        group.addTask {
-                            let img = await GitHubAPI.shared.fetchImage(from: entry.full)
-                            return (entry.raw, entry.full, img != nil)
-                        }
-                    }
-                    
-                    for await (raw, full, success) in group {
-                        if success, let image = GitHubAPI.shared.getRAMCachedImage(from: full) {
-                            preloaded[raw] = image
-                            preloaded[full] = image
-                        }
-                        if let nextEntry = entryIterator.next() {
-                            group.addTask {
-                                let img = await GitHubAPI.shared.fetchImage(from: nextEntry.full)
-                                return (nextEntry.raw, nextEntry.full, img != nil)
-                            }
-                        }
-                    }
-                }
-                
-                let completedImages = preloaded
-                await MainActor.run { [weak self] in
-                    guard let self = self, self.currentRepoName == repoName else { return }
-                    self.renderNotesBody(bodyText: rawBody, info: info, preloadedImages: completedImages)
-                }
-            }
+        cancelImageLoading()
+        renderNotesBody(bodyText: rawBody, info: info)
+    }
+
+    func releaseNotesImages() {
+        cancelImageLoading()
+        if let storage = textView?.textStorage {
+            storage.removeAttribute(.attachment, range: NSRange(location: 0, length: storage.length))
         }
     }
-    
-    /// Renders the note body text into NSTextView.
-    /// `preloadedImages` maps image URLs (as they appear in the source text) to pre-downloaded
-    /// NSImage objects. When the HTML parser fails to load an image (rate limit, auth, WebKit
-    /// file:// security), the corresponding NSImage is injected directly into the attachment.
-    private func renderNotesBody(bodyText: String, info: RepoInfo, preloadedImages: [String: NSImage]) {
+
+    private func cancelImageLoading() {
+        imageLoadTask?.cancel()
+        imageLoadTask = nil
+    }
+
+    private func renderNotesBody(bodyText: String, info: RepoInfo) {
         var processedText = bodyText
         
         // 1. Convert Markdown image syntax ![alt](url) to HTML <img src="url" alt="alt">
@@ -869,89 +781,12 @@ class ReleaseNotesViewController: NSViewController, NSTextViewDelegate {
         
         // 2. Always convert Markdown to HTML so headings (##), lists (-/*), links, tables, and paragraphs format cleanly in WebKit
         processedText = Utils.convertMarkdownToHTML(processedText, repo: info.name)
-        let hasHTML = true
-        
+        let (html, images) = prepareNotesImages(in: processedText, repo: info.name)
         let baseFontSize = (ConfigManager.shared.config.menuFontSize ?? Constants.menuBaseFontSize) * Constants.menuScale
         let offset = baseFontSize - (13.0 * Constants.menuScale)
-        
-        // 3. Extract image URLs from <img> tags IN ORDER (matching attachment index)
-        var orderedImgURLs: [String] = []
-        var explicitImageSizes: [CGSize?] = []
-        if hasHTML {
-            let imgRegex = try? NSRegularExpression(pattern: "<img[^>]+>", options: .caseInsensitive)
-            let srcRegex = try? NSRegularExpression(pattern: "src=[\"']([^\"']+)[\"']", options: .caseInsensitive)
-            let widthRegex = try? NSRegularExpression(pattern: "width=[\"']?(\\d+)[\"']?", options: .caseInsensitive)
-            let heightRegex = try? NSRegularExpression(pattern: "height=[\"']?(\\d+)[\"']?", options: .caseInsensitive)
-            
-            if let matches = imgRegex?.matches(in: processedText, options: [], range: NSRange(location: 0, length: processedText.utf16.count)) {
-                for match in matches {
-                    guard let range = Range(match.range, in: processedText) else { continue }
-                    let imgTag = String(processedText[range])
-                    
-                    // Extract src URL
-                    var srcURL = ""
-                    if let srcMatch = srcRegex?.firstMatch(in: imgTag, options: [], range: NSRange(location: 0, length: imgTag.utf16.count)),
-                       let srcRange = Range(srcMatch.range(at: 1), in: imgTag) {
-                        srcURL = String(imgTag[srcRange])
-                    }
-                    orderedImgURLs.append(srcURL)
-                    
-                    // Extract dimensions
-                    var width: CGFloat?
-                    var height: CGFloat?
-                    if let wMatch = widthRegex?.firstMatch(in: imgTag, options: [], range: NSRange(location: 0, length: imgTag.utf16.count)),
-                       let wRange = Range(wMatch.range(at: 1), in: imgTag),
-                       let wVal = Double(String(imgTag[wRange])) { width = CGFloat(wVal) }
-                    if let hMatch = heightRegex?.firstMatch(in: imgTag, options: [], range: NSRange(location: 0, length: imgTag.utf16.count)),
-                       let hRange = Range(hMatch.range(at: 1), in: imgTag),
-                       let hVal = Double(String(imgTag[hRange])) { height = CGFloat(hVal) }
-                    
-                    if let w = width {
-                        explicitImageSizes.append(CGSize(width: w, height: height ?? 0))
-                    } else {
-                        explicitImageSizes.append(nil)
-                    }
-                }
-            }
-        }
-        
-        if hasHTML {
-            // Sanitize remote image URLs in processedText to prevent NSAttributedString (WebKit)
-            // from issuing synchronous blocking HTTP network requests on the main UI thread.
-            let remoteImgPattern = "(<img[^>]+src=[\"'])(https?://[^\"']+)([\"'])"
-            if let regex = try? NSRegularExpression(pattern: remoteImgPattern, options: .caseInsensitive) {
-                let matches = regex.matches(in: processedText, options: [], range: NSRange(location: 0, length: processedText.utf16.count))
-                for match in matches.reversed() {
-                    guard let fullRange = Range(match.range, in: processedText),
-                          let prefixRange = Range(match.range(at: 1), in: processedText),
-                          let urlRange = Range(match.range(at: 2), in: processedText),
-                          let suffixRange = Range(match.range(at: 3), in: processedText) else { continue }
-                    
-                    let originalURLStr = String(processedText[urlRange])
-                    let prefix = String(processedText[prefixRange])
-                    let suffix = String(processedText[suffixRange])
-                    
-                    var replacementSrc = "about:blank"
-                    if let localURL = GitHubAPI.shared.getCachedLocalImageURL(from: originalURLStr) {
-                        replacementSrc = localURL.absoluteString
-                    }
-                    
-                    let replacement = "\(prefix)\(replacementSrc)\(suffix)"
-                    processedText.replaceSubrange(fullRange, with: replacement)
-                }
-            }
-            
-            // Neutralize any residual file:// image schemes to prevent local filesystem traversal
-            let fileImgPattern = "(<img[^>]+src=[\"'])(file://[^\"']+)([\"'])"
-            if let regex = try? NSRegularExpression(pattern: fileImgPattern, options: .caseInsensitive) {
-                processedText = regex.stringByReplacingMatches(in: processedText, options: [], range: NSRange(location: 0, length: processedText.utf16.count), withTemplate: "$1about:blank$3")
-            }
-        }
-        
-        // Structural HTML sanitization pass to strip any lingering executable tags or event handlers
-        processedText = Utils.sanitizeHTML(processedText)
-        
-        if hasHTML, let htmlData = processedText.data(using: .utf8) {
+
+        // Add only Mino's static stylesheet after sanitizing the repository content.
+        if let htmlData = (Utils.releaseNotesCSS + html).data(using: .utf8) {
             let options: [NSAttributedString.DocumentReadingOptionKey: Any] = [
                 .documentType: NSAttributedString.DocumentType.html,
                 .characterEncoding: String.Encoding.utf8.rawValue
@@ -971,7 +806,10 @@ class ReleaseNotesViewController: NSViewController, NSTextViewDelegate {
                 }
                 
                 htmlAttrStr.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: htmlAttrStr.length), options: []) { value, range, stop in
-                    let bodyStyle = (value as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle ?? NSMutableParagraphStyle()
+                    let paragraphStyle = value as? NSParagraphStyle
+                    // AppKit stores table cells as text blocks in their paragraph styles.
+                    guard paragraphStyle?.textBlocks.isEmpty != false else { return }
+                    let bodyStyle = paragraphStyle?.mutableCopy() as? NSMutableParagraphStyle ?? NSMutableParagraphStyle()
                     bodyStyle.lineSpacing = 3.0
                     bodyStyle.paragraphSpacing = 6.0
                     bodyStyle.paragraphSpacingBefore = 2.0
@@ -984,60 +822,15 @@ class ReleaseNotesViewController: NSViewController, NSTextViewDelegate {
                 
                 htmlAttrStr.addAttribute(.foregroundColor, value: NSColor.labelColor, range: NSRange(location: 0, length: htmlAttrStr.length))
                 
-                // Replace attachments with ResponsiveImageAttachment.
-                // 1. ALWAYS prioritize preloadedImages (downloaded via GitHubAPI & disk cached).
-                // 2. Ignore Cocoa's broken image placeholder icons (Attachment.png, size <= 32px).
-                var imageIndex = 0
-                htmlAttrStr.enumerateAttribute(.attachment, in: NSRange(location: 0, length: htmlAttrStr.length), options: []) { value, range, stop in
-                    if let oldAttachment = value as? NSTextAttachment {
-                        var finalImage: NSImage? = nil
-                        
-                        // 1. Check preloadedImages first
-                        if imageIndex < orderedImgURLs.count {
-                            let srcURL = orderedImgURLs[imageIndex]
-                            finalImage = preloadedImages[srcURL]
-                            if finalImage == nil {
-                                var fullURL = srcURL
-                                if !fullURL.hasPrefix("http://") && !fullURL.hasPrefix("https://") {
-                                    fullURL = fullURL.hasPrefix("/") ? "https://github.com\(fullURL)" : "https://github.com/\(info.name)/raw/HEAD/\(fullURL)"
-                                }
-                                finalImage = preloadedImages[fullURL]
-                            }
-                        }
-                        
-                        // 2. Fallback to WebKit's extracted image ONLY if it's a real image (not broken placeholder icon)
-                        if finalImage == nil {
-                            if let directImage = oldAttachment.image {
-                                finalImage = directImage
-                            } else if let wrapper = oldAttachment.fileWrapper,
-                                      let data = wrapper.regularFileContents,
-                                      let wrapperImage = NSImage(data: data) {
-                                let isPlaceholderIcon = (wrapperImage.size.width <= 32 && wrapperImage.size.height <= 32)
-                                if !isPlaceholderIcon {
-                                    finalImage = wrapperImage
-                                }
-                            }
-                        }
-                        
-                        let dynamicAttachment = ResponsiveImageAttachment()
-                        if let image = finalImage {
-                            dynamicAttachment.image = image
-                            if imageIndex < explicitImageSizes.count, let explicitSize = explicitImageSizes[imageIndex] {
-                                let w = explicitSize.width
-                                let h = explicitSize.height > 0 ? explicitSize.height : (image.size.height * (w / image.size.width))
-                                dynamicAttachment.bounds = NSRect(x: 0, y: 0, width: w, height: h)
-                            } else if oldAttachment.bounds.width > 0 {
-                                dynamicAttachment.bounds = oldAttachment.bounds
-                            }
-                        }
-                        
-                        htmlAttrStr.addAttribute(.attachment, value: dynamicAttachment, range: range)
-                        imageIndex += 1
-                    }
+                installNotesImages(images, in: htmlAttrStr)
+                if let origin = savedScrollOrigin {
+                    textView.enclosingScrollView?.contentView.scroll(to: origin)
+                } else {
+                    textView.scrollToBeginningOfDocument(nil)
                 }
-                
-                textView.textStorage?.setAttributedString(htmlAttrStr)
-                textView.scrollToBeginningOfDocument(nil)
+                if let assetsOrigin = savedAssetsScrollOrigin {
+                    assetsScrollView.contentView.scroll(to: assetsOrigin)
+                }
                 textView.window?.invalidateCursorRects(for: textView)
                 return
             } catch {
@@ -1046,7 +839,7 @@ class ReleaseNotesViewController: NSViewController, NSTextViewDelegate {
         }
         
         // Markdown Fallback (clean up raw <img ...> tags so raw HTML code is not shown as text)
-        var cleanMarkdown = processedText
+        var cleanMarkdown = Utils.sanitizeHTML(bodyText)
         if let imgTagRegex = try? NSRegularExpression(pattern: "<img[^>]+>", options: .caseInsensitive) {
             cleanMarkdown = imgTagRegex.stringByReplacingMatches(in: cleanMarkdown, options: [], range: NSRange(location: 0, length: cleanMarkdown.utf16.count), withTemplate: "")
         }
@@ -1086,6 +879,130 @@ class ReleaseNotesViewController: NSViewController, NSTextViewDelegate {
         textView.window?.invalidateCursorRects(for: textView)
     }
     
+    private func prepareNotesImages(in html: String, repo: String) -> (String, [NotesImage]) {
+        let imageTags = try! NSRegularExpression(pattern: #"<img(?=[\s/>])(?:[^>"']|"[^"]*"|'[^']*')*>"#, options: .caseInsensitive)
+        let attributes = try! NSRegularExpression(pattern: #"\s+([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#)
+        let markerPrefix = "MINOIMAGE" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        let root = URL(string: "https://github.com/\(repo)/raw/HEAD/")
+        var markup = html
+        var images: [NotesImage] = []
+
+        for match in imageTags.matches(in: html, range: NSRange(html.startIndex..., in: html)).reversed() {
+            guard let tagRange = Range(match.range, in: markup) else { continue }
+            let tag = String(markup[tagRange])
+            var values: [String: String] = [:]
+            for attribute in attributes.matches(in: tag, range: NSRange(tag.startIndex..., in: tag)) {
+                guard let name = Range(attribute.range(at: 1), in: tag),
+                      let value = (2...4).compactMap({ Range(attribute.range(at: $0), in: tag) }).first else { continue }
+                values[String(tag[name]).lowercased()] = String(tag[value])
+            }
+            let source = values["src"]?.replacingOccurrences(of: "&amp;", with: "&") ?? ""
+            let alt = values["alt"].map { $0.escapingHTML() } ?? ""
+            guard !source.isEmpty,
+                  let url = URL(string: source, relativeTo: root)?.absoluteURL,
+                  let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else {
+                markup.replaceSubrange(tagRange, with: alt)
+                continue
+            }
+            let width = min(max(Double(values["width"] ?? "") ?? 0, 0), 4096)
+            let height = min(max(Double(values["height"] ?? "") ?? 0, 0), 4096)
+            let marker = "\(markerPrefix)X\(images.count)Z"
+            images.append(NotesImage(url: url.absoluteString, marker: marker,
+                                     size: NSSize(width: width.isFinite ? width : 0, height: height.isFinite ? height : 0)))
+            // Import stable markers without asking the HTML importer to load external images.
+            markup.replaceSubrange(tagRange, with: marker)
+        }
+        return (markup, images)
+    }
+
+    private func installNotesImages(_ images: [NotesImage], in text: NSMutableAttributedString) {
+        let source = text.string as NSString
+        let placements = images.compactMap { image -> (NotesImage, NSRange)? in
+            let range = source.range(of: image.marker)
+            return range.location == NSNotFound ? nil : (image, range)
+        }.sorted { $0.1.location < $1.1.location }
+        var urls: [String] = []
+        var slots: [String: [ImageSlot]] = [:]
+        var removedCharacters = 0
+
+        for (image, originalRange) in placements {
+            let range = NSRange(location: originalRange.location - removedCharacters, length: originalRange.length)
+            let slotRange = NSRange(location: range.location, length: 1)
+            text.replaceCharacters(in: range, with: "\u{fffc}")
+            text.addAttribute(.attachment, value: makeNotesAttachment(image: nil, size: image.size), range: slotRange)
+            removedCharacters += originalRange.length - 1
+            if slots[image.url] == nil { urls.append(image.url) }
+            slots[image.url, default: []].append((slotRange, image.size))
+        }
+
+        textView.textStorage?.setAttributedString(text)
+        guard !urls.isEmpty else { return }
+        let backingScale = max(1, ceil(view.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2))
+        let displayWidth = max(1, Int(ceil((Constants.notesWindowWidth - 50) * backingScale)))
+        let api = GitHubAPI.shared
+        let pending = urls.filter { url in
+            guard let image = api.getRAMCachedImage(from: url, displayWidth: displayWidth) else { return true }
+            updateNotesImages(image, at: slots[url] ?? [])
+            return false
+        }
+        guard !pending.isEmpty else { return }
+
+        let imageSlots = slots
+        // Only completion signals cross the task group. NSImage's Sendable conformance
+        // is unavailable on macOS 12 and 13.
+        let loadImage: @MainActor @Sendable (String) async -> Void = { [weak self] url in
+            guard !Task.isCancelled, self != nil,
+                  let image = await api.fetchImage(from: url, displayWidth: displayWidth),
+                  !Task.isCancelled else { return }
+            self?.updateNotesImages(image, at: imageSlots[url] ?? [])
+        }
+
+        imageLoadTask = Task { [weak self] in
+            await withTaskGroup(of: Void.self) { group in
+                var iterator = pending.makeIterator()
+                for _ in 0..<min(4, pending.count) {
+                    if let url = iterator.next() {
+                        group.addTask { await loadImage(url) }
+                    }
+                }
+                for await _ in group {
+                    guard !Task.isCancelled, self != nil else {
+                        group.cancelAll()
+                        break
+                    }
+                    if let next = iterator.next() {
+                        _ = group.addTaskUnlessCancelled { await loadImage(next) }
+                    }
+                }
+            }
+        }
+    }
+
+    private func makeNotesAttachment(image: NSImage?, size: NSSize) -> ResponsiveImageAttachment {
+        let attachment = ResponsiveImageAttachment()
+        attachment.image = image
+        if size.width > 0, size.height > 0 {
+            attachment.bounds = NSRect(origin: .zero, size: size)
+        } else if let image, image.size.width > 0, image.size.height > 0 {
+            if size.width > 0 {
+                attachment.bounds = NSRect(x: 0, y: 0, width: size.width, height: size.width * image.size.height / image.size.width)
+            } else if size.height > 0 {
+                attachment.bounds = NSRect(x: 0, y: 0, width: size.height * image.size.width / image.size.height, height: size.height)
+            }
+        }
+        return attachment
+    }
+
+    private func updateNotesImages(_ image: NSImage, at slots: [ImageSlot]) {
+        guard let storage = textView.textStorage else { return }
+        storage.beginEditing()
+        for slot in slots {
+            guard NSMaxRange(slot.range) <= storage.length else { continue }
+            storage.addAttribute(.attachment, value: makeNotesAttachment(image: image, size: slot.size), range: slot.range)
+        }
+        storage.endEditing()
+    }
+
     // MARK: - Assets Card & Downloading
     
     private func getDownloadDirectory() -> URL {
@@ -1273,8 +1190,7 @@ class ReleaseNotesViewController: NSViewController, NSTextViewDelegate {
         let startTime = Date()
         var lastUIUpdate = Date.distantPast
         
-        var downloadTask: Task<Void, Never>?
-        downloadTask = Task {
+        let downloadTask = Task {
             do {
                 let computedSHA = try await GitHubAPI.shared.downloadAsset(urlString: asset.downloadURL, destinationURL: destURL, expectedSHA256: asset.expectedSHA256) { received, total in
                     let now = Date()
@@ -1333,17 +1249,15 @@ class ReleaseNotesViewController: NSViewController, NSTextViewDelegate {
                     
                     HUDPanel.shared.showDownloadCompletion(id: downloadId, title: fileName, subtitle: subtitle, sha: shaBadge, destinationURL: destURL)
                 }
-            } catch is CancellationError {
-                await MainActor.run {
-                    self.activeDownloadTasks[downloadId] = nil
-                    Self.releaseDestination(destURL)
-                    try? FileManager.default.removeItem(at: destURL)
-                    HUDPanel.shared.showCancellation(id: downloadId, title: fileName, subtitle: Translations.get("downloadCancelled"), duration: 2.5)
-                }
             } catch {
+                let wasCancelled = Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled
                 await MainActor.run {
                     self.activeDownloadTasks[downloadId] = nil
                     Self.releaseDestination(destURL)
+                    if wasCancelled {
+                        HUDPanel.shared.showCancellation(id: downloadId, title: fileName, subtitle: Translations.get("downloadCancelled"), duration: 2.5)
+                        return
+                    }
                     let failTitle = Translations.get("downloadFailed").format(with: ["filename": fileName])
                     HUDPanel.shared.showCompletion(id: downloadId, title: failTitle, subtitle: error.localizedDescription, isSuccess: false)
                 }
@@ -1351,12 +1265,8 @@ class ReleaseNotesViewController: NSViewController, NSTextViewDelegate {
         }
         self.activeDownloadTasks[downloadId] = downloadTask
         
-        HUDPanel.shared.showDownloadProgress(id: downloadId, title: fileName, status: "...", details: "", progress: 0.0, onCancel: { [weak self] in
-            downloadTask?.cancel()
-            self?.activeDownloadTasks[downloadId] = nil
-            Self.releaseDestination(destURL)
-            try? FileManager.default.removeItem(at: destURL)
-            HUDPanel.shared.showCancellation(id: downloadId, title: fileName, subtitle: Translations.get("downloadCancelled"), duration: 2.5)
+        HUDPanel.shared.showDownloadProgress(id: downloadId, title: fileName, status: "...", details: "", progress: 0.0, onCancel: {
+            downloadTask.cancel()
         })
     }
     

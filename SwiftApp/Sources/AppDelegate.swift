@@ -19,6 +19,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSPopov
     var settingsPopover: NSPopover?
     var aboutPopover: NSPopover?
     var lastSettingsCloseTime: Date?
+    private var settingsFocusWorkItem: DispatchWorkItem?
     
     var repoCache: [String: RepoInfo] = [:]
     
@@ -406,7 +407,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSPopov
                 let isAtMax = (rounded > maxAllowedScale && effective == maxAllowedScale)
                 let subtitle = isAtMax ? "\(percent)% (Max)" : "\(percent)%"
                 let scaleIcon = NSImage(systemSymbolName: "arrow.up.left.and.arrow.down.right", accessibilityDescription: "Scale")
-                HUDPanel.shared.show(title: Translations.get("menuScaleTitle"), subtitle: subtitle, image: scaleIcon)
+                let popoverWindows = [self.mainPopover, notesPopover, self.settingsPopover, self.aboutPopover, self.addRepoPopover].compactMap { popover -> NSWindow? in
+                    guard let popover, popover.isShown else { return nil }
+                    return popover.contentViewController?.view.window
+                }
+                HUDPanel.shared.show(title: Translations.get("menuScaleTitle"), subtitle: subtitle,
+                                     image: scaleIcon, above: popoverWindows)
             }
         }
     }
@@ -614,6 +620,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSPopov
     }
     
     func applicationWillTerminate(_ aNotification: Notification) {
+        (settingsPopover?.contentViewController as? SettingsViewController)?.flushTextSizeChange(rebuildMenu: false)
         refreshCoordinator.countdownTimer?.invalidate()
         refreshCoordinator.exactRefreshTimer?.invalidate()
         GlobalHotkeyManager.shared.unregister()
@@ -782,6 +789,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSPopov
     }
     
     @objc func openSettingsWindow(_ sender: Any?) {
+        guard popoverIsOpen, mainPopover?.isShown == true,
+              let headerView, let menuWindow = mainPopover?.contentViewController?.view.window,
+              headerView.window === menuWindow else { return }
         hideInformationalWindows(except: settingsPopover)
         
         if settingsPopover == nil {
@@ -802,27 +812,23 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSPopov
             if let lastClose = lastSettingsCloseTime, Date().timeIntervalSince(lastClose) < 0.2 {
                 return
             }
-            if let headerView = self.headerView, headerView.window != nil {
-                // Anchor to the top edge of the header with zero height.
-                // This forces the arrow to the top and helps align the popover body 
-                // with the menu's top edge even when constrained by the screen.
-                let anchor = NSRect(x: 0, y: 0, width: headerView.bounds.width, height: 0)
-                popover.show(relativeTo: anchor, of: headerView, preferredEdge: .minX)
-            } else if let view = sender as? NSView, view.window != nil {
-                popover.show(relativeTo: view.bounds, of: view, preferredEdge: .minX)
-            } else if let btn = statusItem.button {
-                popover.show(relativeTo: btn.bounds, of: btn, preferredEdge: .minY)
-            }
-            
-            // CRITICAL: Delaying activation and key state slightly to allow the click event to finish.
-            // This ensures the popover can become key and thus handle 'transient' dismissal correctly.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+            // The header keeps Preferences attached to the menu, including near screen edges.
+            let anchor = NSRect(x: 0, y: 0, width: headerView.bounds.width, height: 0)
+            popover.show(relativeTo: anchor, of: headerView, preferredEdge: .minX)
+
+            // Let the initiating click finish before giving the popover keyboard focus.
+            settingsFocusWorkItem?.cancel()
+            let focusWorkItem = DispatchWorkItem { [weak self, weak popover] in
+                guard let self, let popover, self.popoverIsOpen, self.mainPopover?.isShown == true,
+                      popover.isShown, let view = popover.contentViewController?.view,
+                      let window = view.window else { return }
+                self.settingsFocusWorkItem = nil
                 NSApp.activate(ignoringOtherApps: true)
-                if let window = popover.contentViewController?.view.window {
-                    window.makeKeyAndOrderFront(nil)
-                    window.makeFirstResponder(popover.contentViewController?.view)
-                }
+                window.makeKeyAndOrderFront(nil)
+                window.makeFirstResponder(view)
             }
+            settingsFocusWorkItem = focusWorkItem
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: focusWorkItem)
         }
     }
     
@@ -851,9 +857,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSPopov
     
     func controlTextDidChange(_ obj: Notification) {
         guard let field = obj.object as? NSTextField else { return }
-        if field.stringValue.isEmpty {
-            field.currentEditor()?.selectedRange = NSRange(location: 0, length: 0)
-        }
+        (field as? MenuSearchField)?.recenterEmptyEditor()
         currentSearchQuery = field.stringValue
         filterMenuBySearchQuery(currentSearchQuery)
         headerView?.updateSearchOpacity()
@@ -1037,13 +1041,21 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSPopov
     
     // MARK: - Beer Handle (ASA)
     
+    func showRefreshReflection() {
+        guard popoverIsOpen, mainPopover?.isShown == true else { return }
+        mainPopoverVC?.view.layoutSubtreeIfNeeded()
+        // Start the docking animation before taking the snapshot of sweep participants.
+        updateBeerHandleVisibility(immediately: true)
+        mainPopoverVC?.triggerSheen()
+    }
+
     /// Central method to show/hide the beer handle based on current state.
     /// The handle is visible only when ALL of these are true:
     /// 1. beerHandleEnabled is true in Constants
     /// 2. HasUnreadPulse is true (Red Eye is active)
     /// 3. The main popover is open
     /// 4. There are visible repos (scroll area has content)
-    func updateBeerHandleVisibility() {
+    func updateBeerHandleVisibility(immediately: Bool = false) {
         // Cancel any pending debounced show
         beerHandleShowWorkItem?.cancel()
         beerHandleShowWorkItem = nil
@@ -1095,6 +1107,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSPopov
             return
         }
         
+        if immediately {
+            showBeerHandleNow()
+            return
+        }
+
         // Debounce only the initial show (when handle is not yet visible)
         let workItem = DispatchWorkItem { [weak self] in
             self?.showBeerHandleNow()
@@ -1183,12 +1200,26 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSPopov
         }
     }
     
+    func popoverWillClose(_ notification: Notification) {
+        guard let popover = notification.object as? NSPopover,
+              popover == mainPopover || popover == settingsPopover else { return }
+        settingsFocusWorkItem?.cancel()
+        settingsFocusWorkItem = nil
+        if popover == mainPopover {
+            popoverIsOpen = false
+            if settingsPopover?.isShown == true {
+                settingsPopover?.close()
+            }
+        }
+    }
+
     func popoverDidClose(_ notification: Notification) {
         guard let popover = notification.object as? NSPopover else { return }
         
         if popover == settingsPopover {
             lastSettingsCloseTime = Date()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                guard self.popoverIsOpen, self.settingsPopover?.isShown != true else { return }
                 self.updateBeerHandleVisibility()
                 if self.mainPopover?.isShown == true, let popoverWindow = self.mainPopover?.contentViewController?.view.window {
                     popoverWindow.makeKeyAndOrderFront(nil)
@@ -1199,6 +1230,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSPopov
         
         if popover == releaseNotesPopover || popover == aboutPopover || popover == addRepoPopover {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                // A scale change can re-anchor Notes before this previous close finishes.
+                guard !popover.isShown else { return }
+                (popover.contentViewController as? ReleaseNotesViewController)?.releaseNotesImages()
                 self.updateBeerHandleVisibility()
                 if self.mainPopover?.isShown == true, let popoverWindow = self.mainPopover?.contentViewController?.view.window {
                     popoverWindow.makeKeyAndOrderFront(nil)
@@ -1277,10 +1311,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSPopov
             }
             
             if let sf = searchField, !sf.stringValue.isEmpty {
-                sf.stringValue = ""
-                currentSearchQuery = ""
-                filterMenuBySearchQuery("")
-                headerView?.updateSearchOpacity()
+                sf.clearSearch()
                 return true
             } else {
                 mainPopover?.close()
@@ -1352,7 +1383,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSPopov
                 mainPopoverVC.triggerActionOnHighlighted(.favorite)
                 return true
             case ",":
-                openSettingsWindow(footerView)
+                if !event.isARepeat {
+                    openSettingsWindow(footerView)
+                }
                 return true
             case "m": // CMD+M → About (M de Mino)
                 showAboutPanel()
@@ -1464,6 +1497,26 @@ class MenuSearchField: NSTextField {
         return super.hitTest(point)
     }
     
+    func recenterEmptyEditor() {
+        guard stringValue.isEmpty, let editor = currentEditor() as? NSTextView else { return }
+        editor.setSelectedRange(NSRange(location: 0, length: 0))
+
+        // The shared field editor can retain its horizontal scroll offset after a long query.
+        if let clipView = editor.superview as? NSClipView {
+            if editor.frame.width > clipView.bounds.width {
+                editor.setFrameSize(NSSize(width: clipView.bounds.width, height: editor.frame.height))
+            }
+            clipView.scroll(to: NSPoint(x: editor.frame.minX, y: clipView.bounds.minY))
+        }
+    }
+
+    func clearSearch() {
+        stringValue = ""
+        recenterEmptyEditor()
+        appDelegate?.filterMenuBySearchQuery("")
+        appDelegate?.headerView?.updateSearchOpacity()
+    }
+
     override func cancelOperation(_ sender: Any?) {
         if let appDelegate = appDelegate {
             if appDelegate.releaseNotesPopover?.isShown == true {
@@ -1485,10 +1538,7 @@ class MenuSearchField: NSTextField {
         }
         
         if !stringValue.isEmpty {
-            stringValue = ""
-            appDelegate?.currentSearchQuery = ""
-            appDelegate?.filterMenuBySearchQuery("")
-            appDelegate?.headerView?.updateSearchOpacity()
+            clearSearch()
         } else {
             appDelegate?.mainPopover?.close()
         }
