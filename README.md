@@ -13,7 +13,7 @@
 </div>
 
 
-<img width="1920" height="1080" alt="Mino" src="https://github.com/user-attachments/assets/4a2e592b-2fa5-4f56-9d26-47ecdb94c430" />
+<img width="1920" height="1080" alt="Mino" src="https://github.com/user-attachments/assets/fbd8cbf4-3079-47e0-acab-d3deb7e80aaf" />
 
 
 ## Features
