@@ -848,6 +848,32 @@ struct AuditValidationTests {
         }
         
         appDelegate.applyMenuScale(1.0) // reset
+
+        // Closed Release Notes popover must pick up scale changes when reopened
+        let savedEffectiveScale = Constants.effectiveScale
+        Constants.effectiveScale = 1.0
+        let scaledNotesVC = ReleaseNotesViewController()
+        _ = scaledNotesVC.view
+        let sampleNotesInfo = RepoInfo(name: "nad-bit/Mino", version: "v2.4.2", body: "Notes body")
+        scaledNotesVC.loadNotes(for: sampleNotesInfo)
+        assertTest(scaledNotesVC.preferredContentSize == NSSize(width: 640.0, height: 580.0),
+                   "Release Notes opens at 1.0x dimensions initially")
+
+        Constants.effectiveScale = 1.25
+        // Simulate reopening cached ReleaseNotesViewController without updateLayoutForScaleChange
+        scaledNotesVC.loadNotes(for: sampleNotesInfo)
+        assertTest(scaledNotesVC.preferredContentSize == NSSize(width: Constants.notesWindowWidth, height: Constants.notesWindowHeight),
+                   "Reopening Release Notes after a scale change updates preferredContentSize (\(scaledNotesVC.preferredContentSize))")
+        let widthConstraint = scaledNotesVC.view.constraints.first {
+            $0.firstItem === scaledNotesVC.view && $0.firstAttribute == .width
+        }
+        assertTest(widthConstraint?.constant == Constants.notesWindowWidth,
+                   "Reopening Release Notes updates its width constraint to \(Constants.notesWindowWidth)")
+        assertTest(abs(scaledNotesVC.descriptionLabel.preferredMaxLayoutWidth - (Constants.notesWindowWidth - (76 * Constants.menuScale))) < 0.001,
+                   "Reopening Release Notes updates descriptionLabel.preferredMaxLayoutWidth")
+        assertTest(!scaledNotesVC.descriptionLabel.allowsVibrancy,
+                   "Release Notes descriptionLabel disables vibrancy so emoji-leading descriptions render consistently")
+        Constants.effectiveScale = savedEffectiveScale
         
         // 2. Test AppDelegate.findMatchingRepo resolution
         let testRepos = [
@@ -1446,29 +1472,78 @@ struct AuditValidationTests {
         let notesVC = ReleaseNotesViewController()
         let _ = notesVC.view
         notesVC.sweepSheen(delay: 0, duration: 0.1, startX: -50, endX: 450)
-        let notesHasSheen = notesVC.view.subviews.contains { $0 is SheenOverlayView }
-        assertTest(notesHasSheen, "ReleaseNotesViewController has dedicated SheenOverlayView")
-        
+        let notesContainerSheen = notesVC.view.subviews.contains { $0 is SheenOverlayView }
+        let notesHeaderSheen = notesVC.headerBox.contentView?.subviews.contains { $0 is SheenOverlayView } == true
+        let notesFooterSheen = notesVC.footerBox.contentView?.subviews.contains { $0 is SheenOverlayView } == true
+        assertTest(!notesContainerSheen, "ReleaseNotesViewController does not cover main notes/assets body with SheenOverlayView")
+        assertTest(notesHeaderSheen && notesFooterSheen, "ReleaseNotesViewController scopes SheenOverlayView to header and tags cards")
+        assertTest(notesVC.headerBox.contentView?.layer?.masksToBounds == true && notesVC.footerBox.contentView?.layer?.masksToBounds == true,
+                   "Release Notes card overlays clip to rounded corners")
+        notesVC.footerBox.isHidden = false
+        assertTest(notesVC.sheenParticipants.count == 2, "Release Notes exposes both header and tags cards when tags are visible")
+        notesVC.footerBox.isHidden = true
+        assertTest(notesVC.sheenParticipants.count == 1, "Release Notes skips hidden tags card during reflection")
+
         let settingsVC = SettingsViewController()
         let _ = settingsVC.view
         settingsVC.sweepSheen(delay: 0, duration: 0.1, startX: -50, endX: 450)
-        let settingsHasSheen = settingsVC.view.subviews.contains { $0 is SheenOverlayView }
-        assertTest(settingsHasSheen, "SettingsViewController has dedicated SheenOverlayView")
+        let settingsHasBackgroundSheen = settingsVC.view.subviews.first is SheenOverlayView && settingsVC.view.subviews.count > 1
+        assertTest(settingsHasBackgroundSheen, "SettingsViewController places SheenOverlayView behind preferences content")
         
         // 6. Ensure repo table view / scroll view is NOT covered by a sheen overlay
         let containerSubviews = vc.view.subviews
         let directContainerSheen = containerSubviews.contains { $0 is SheenOverlayView }
         assertTest(!directContainerSheen, "MainPopoverViewController container does not cover repo list (table view skipped!)")
         
-        // 7. Verify CMD+L Sheen Toggle & Translations
+        // 7. Verify CMD+G Sheen Toggle, CMD+L Last Added Repo & Translations
         let initialSheen = ConfigManager.shared.config.sheenEffectEnabled ?? true
-        appDelegate.applySheenEffectState(!initialSheen)
-        assertTest(ConfigManager.shared.config.sheenEffectEnabled == !initialSheen, "applySheenEffectState toggles config state")
+        let sheenToggleKey = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                                              timestamp: 0, windowNumber: 0, context: nil, characters: "g",
+                                              charactersIgnoringModifiers: "g", isARepeat: false, keyCode: 5)!
+        assertTest(appDelegate.handleGlobalShortcuts(with: sheenToggleKey), "CMD+G handles sheen toggle shortcut")
+        assertTest(ConfigManager.shared.config.sheenEffectEnabled == !initialSheen, "CMD+G toggles sheen config state")
         appDelegate.applySheenEffectState(initialSheen)
         assertTest(ConfigManager.shared.config.sheenEffectEnabled == initialSheen, "applySheenEffectState restores original config state")
         assertTest(!Translations.get("sheenTitle").isEmpty, "sheenTitle translation is present")
         assertTest(!Translations.get("sheenEnabled").isEmpty, "sheenEnabled translation is present")
         assertTest(!Translations.get("sheenDisabled").isEmpty, "sheenDisabled translation is present")
+
+        // Verify CMD+L reveals the last added repository (and clears active search filter if needed)
+        appDelegate.refreshCoordinator = RefreshCoordinator(delegate: appDelegate)
+        appDelegate.mainPopoverVC = vc
+        let savedRepos = ConfigManager.shared.config.repos
+        let savedLastAdded = ConfigManager.shared.config.lastAddedRepo
+        let savedSearch = appDelegate.currentSearchQuery
+        ConfigManager.shared.modifyConfig { cfg in
+            cfg.repos = [
+                RepoConfig(name: "alpha/first", source: "manual"),
+                RepoConfig(name: "omega/other", source: "manual")
+            ]
+            cfg.lastAddedRepo = nil
+        }
+        ConfigManager.shared.addRepo(name: "beta/newly-added")
+        assertTest(ConfigManager.shared.config.lastAddedRepo == "beta/newly-added", "addRepo records lastAddedRepo")
+        appDelegate.filterMenuBySearchQuery("omega")
+        assertTest(vc.tableRepos.map(\.repoName) == ["omega/other"], "Search filter initially hides last added repo")
+        let lastAddedKey = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                                            timestamp: 0, windowNumber: 0, context: nil, characters: "l",
+                                            charactersIgnoringModifiers: "l", isARepeat: false, keyCode: 37)!
+        assertTest(appDelegate.handleGlobalShortcuts(with: lastAddedKey), "CMD+L handles reveal last added repo shortcut")
+        assertTest(appDelegate.currentSearchQuery.isEmpty, "CMD+L clears search filter when last added repo is filtered out")
+        if let expectedIdx = vc.tableRepos.firstIndex(where: { $0.repoName == "beta/newly-added" }) {
+            assertTest(vc.currentlyHighlightedRowIndex == expectedIdx, "CMD+L highlights the last added repository")
+        } else {
+            assertTest(false, "Last added repository is visible in tableRepos after CMD+L")
+        }
+        vc.clearHighlight()
+        ConfigManager.shared.removeRepo(named: "beta/newly-added")
+        assertTest(appDelegate.handleGlobalShortcuts(with: lastAddedKey), "CMD+L handles missing/deleted last added repo safely")
+        assertTest(vc.currentlyHighlightedRowIndex == nil, "CMD+L does not highlight another repo if last added repo was deleted")
+        ConfigManager.shared.modifyConfig { cfg in
+            cfg.repos = savedRepos
+            cfg.lastAddedRepo = savedLastAdded
+        }
+        appDelegate.filterMenuBySearchQuery(savedSearch)
         
         // 8. Beer Handle Mug Image Template & Translations Check
         let normalMug = AppDelegate.createMugImage(slashed: false)

@@ -195,14 +195,18 @@ class ReleaseNotesView: NSView {
     }
 }
 
+private final class NonVibrantLabel: NSTextField {
+    override var allowsVibrancy: Bool { false }
+}
+
 class ReleaseNotesViewController: NSViewController, NSTextViewDelegate {
     private var textView: ReleaseNotesTextView!
     private var titleLabel: NSTextField!
-    private var descriptionLabel: NSTextField!
+    private(set) var descriptionLabel: NSTextField!
     private var modeSegmentedControl: NSSegmentedControl!
     private var tagsFooterView: WrappingTagsView!
-    private var headerBox: NSBox!
-    private var footerBox: NSBox!
+    private(set) var headerBox: NSBox!
+    private(set) var footerBox: NSBox!
     private var assetsBox: NSBox!
     private var assetsContainerView: NSStackView!
     private var assetsScrollView: NSScrollView!
@@ -223,8 +227,9 @@ class ReleaseNotesViewController: NSViewController, NSTextViewDelegate {
     private typealias ImageSlot = (range: NSRange, size: NSSize)
     private var imageLoadTask: Task<Void, Never>?
 
-    // Liquid-crystal reflection overlay
-    private let sheenOverlay = SheenOverlayView()
+    // Liquid-crystal reflection overlays (scoped to header and tags cards)
+    private let headerSheenOverlay = SheenOverlayView()
+    private let footerSheenOverlay = SheenOverlayView()
     
     init() {
         super.init(nibName: nil, bundle: nil)
@@ -258,6 +263,21 @@ class ReleaseNotesViewController: NSViewController, NSTextViewDelegate {
         
         return box
     }
+
+    private func attachSheen(_ overlay: SheenOverlayView, to box: NSBox) {
+        guard let contentView = box.contentView else { return }
+        contentView.wantsLayer = true
+        contentView.layer?.cornerRadius = max(0, box.cornerRadius - box.borderWidth)
+        contentView.layer?.masksToBounds = true
+        overlay.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(overlay, positioned: .above, relativeTo: nil)
+        NSLayoutConstraint.activate([
+            overlay.topAnchor.constraint(equalTo: contentView.topAnchor),
+            overlay.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            overlay.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            overlay.bottomAnchor.constraint(equalTo: contentView.bottomAnchor)
+        ])
+    }
     
     override func loadView() {
         let view = ReleaseNotesView(frame: NSRect(x: 0, y: 0, width: Constants.notesWindowWidth, height: Constants.notesWindowHeight))
@@ -282,15 +302,6 @@ class ReleaseNotesViewController: NSViewController, NSTextViewDelegate {
             widthConstraint
         ])
         
-        sheenOverlay.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(sheenOverlay, positioned: .above, relativeTo: nil)
-        NSLayoutConstraint.activate([
-            sheenOverlay.topAnchor.constraint(equalTo: view.topAnchor),
-            sheenOverlay.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            sheenOverlay.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            sheenOverlay.bottomAnchor.constraint(equalTo: view.bottomAnchor)
-        ])
-        
         // --- 1. Header Card (Title + Description inside box) ---
         let headerStack = NSStackView()
         headerStack.orientation = .vertical
@@ -306,9 +317,17 @@ class ReleaseNotesViewController: NSViewController, NSTextViewDelegate {
         headerStack.addArrangedSubview(titleLabel)
         titleLabel.widthAnchor.constraint(equalTo: headerStack.widthAnchor).isActive = true
         
-        descriptionLabel = NSTextField(labelWithString: "")
+        descriptionLabel = NonVibrantLabel(labelWithString: "")
         descriptionLabel.font = .systemFont(ofSize: 12.5 * Constants.menuScale, weight: .regular)
-        descriptionLabel.textColor = .secondaryLabelColor
+        // Resolve dynamically so Light/Dark and High Contrast switches stay consistent without vibrancy.
+        descriptionLabel.textColor = NSColor(name: nil) { appearance in
+            var resolved = NSColor.labelColor
+            appearance.performAsCurrentDrawingAppearance {
+                let base = NSColor.labelColor
+                resolved = (base.usingColorSpace(.sRGB) ?? base).withAlphaComponent(0.75)
+            }
+            return resolved
+        }
         descriptionLabel.alignment = .center
         descriptionLabel.lineBreakMode = .byWordWrapping
         descriptionLabel.maximumNumberOfLines = 0
@@ -320,6 +339,7 @@ class ReleaseNotesViewController: NSViewController, NSTextViewDelegate {
         descriptionLabel.widthAnchor.constraint(equalTo: headerStack.widthAnchor).isActive = true
         
         headerBox = createCardBox(for: headerStack, padding: NSEdgeInsets(top: 12, left: 16, bottom: 12, right: 16))
+        attachSheen(headerSheenOverlay, to: headerBox)
         mainStack.addArrangedSubview(headerBox)
         headerBox.widthAnchor.constraint(equalTo: mainStack.widthAnchor, constant: -40).isActive = true
         
@@ -406,6 +426,7 @@ class ReleaseNotesViewController: NSViewController, NSTextViewDelegate {
         tagsFooterView.translatesAutoresizingMaskIntoConstraints = false
         
         footerBox = createCardBox(for: tagsFooterView, padding: NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12))
+        attachSheen(footerSheenOverlay, to: footerBox)
         mainStack.addArrangedSubview(footerBox)
         footerBox.widthAnchor.constraint(equalTo: mainStack.widthAnchor, constant: -40).isActive = true
         
@@ -435,7 +456,7 @@ class ReleaseNotesViewController: NSViewController, NSTextViewDelegate {
             }
         }
         
-        self.preferredContentSize = NSSize(width: Constants.notesWindowWidth, height: Constants.notesWindowHeight)
+        syncScaleGeometry()
     }
     
     override func viewDidLoad() {
@@ -659,6 +680,7 @@ class ReleaseNotesViewController: NSViewController, NSTextViewDelegate {
     }
     
     func loadNotes(for info: RepoInfo, preserveState: Bool = false, isLoadingBody: Bool = false) {
+        syncScaleGeometry()
         let previousSegment = preserveState ? modeSegmentedControl.selectedSegment : 0
         self.savedScrollOrigin = preserveState ? textView.enclosingScrollView?.contentView.bounds.origin : nil
         self.savedAssetsScrollOrigin = preserveState ? assetsScrollView.contentView.bounds.origin : nil
@@ -1427,18 +1449,44 @@ class ReleaseNotesViewController: NSViewController, NSTextViewDelegate {
         }
     }
     
-    func updateLayoutForScaleChange() {
+    private func syncScaleGeometry() {
         viewWidthConstraint?.constant = Constants.notesWindowWidth
+        descriptionLabel?.preferredMaxLayoutWidth = Constants.notesWindowWidth - (76 * Constants.menuScale)
         preferredContentSize = NSSize(width: Constants.notesWindowWidth, height: Constants.notesWindowHeight)
+    }
+
+    func updateLayoutForScaleChange() {
+        syncScaleGeometry()
         updateSegmentedControlFontSize()
         if let currentRepo = currentRepoName, let info = (NSApp.delegate as? AppDelegate)?.repoCache[currentRepo] {
             loadNotes(for: info, preserveState: true)
         }
     }
     
-    /// Sweeps a liquid-crystal reflection band across the Release Notes view.
+    var sheenParticipants: [(view: NSView, sweep: (_ delay: TimeInterval, _ duration: TimeInterval, _ startX: CGFloat, _ endX: CGFloat) -> Void)] {
+        guard isViewLoaded else { return [] }
+        var targets: [(view: NSView, sweep: (_ delay: TimeInterval, _ duration: TimeInterval, _ startX: CGFloat, _ endX: CGFloat) -> Void)] = []
+        if let headerBox, !headerBox.isHidden {
+            let targetView = headerBox.contentView ?? headerBox
+            targets.append((targetView, { [weak self] delay, duration, startX, endX in
+                self?.headerSheenOverlay.sweep(delay: delay, duration: duration, startX: startX, endX: endX)
+            }))
+        }
+        if let footerBox, !footerBox.isHidden {
+            let targetView = footerBox.contentView ?? footerBox
+            targets.append((targetView, { [weak self] delay, duration, startX, endX in
+                self?.footerSheenOverlay.sweep(delay: delay, duration: duration, startX: startX, endX: endX)
+            }))
+        }
+        return targets
+    }
+
+    /// Sweeps a liquid-crystal reflection band across the Release Notes header and visible tags cards.
     func sweepSheen(delay: TimeInterval, duration: TimeInterval, startX: CGFloat, endX: CGFloat) {
-        sheenOverlay.sweep(delay: delay, duration: duration, startX: startX, endX: endX)
+        headerSheenOverlay.sweep(delay: delay, duration: duration, startX: startX, endX: endX)
+        if let footerBox, !footerBox.isHidden {
+            footerSheenOverlay.sweep(delay: delay, duration: duration, startX: startX, endX: endX)
+        }
     }
 }
 

@@ -5,6 +5,18 @@ All notable changes to Mino will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.4.3] - 2026-12-21 - Deminos tus Ojos
+
+### Menu & Preferences
+- Press Command-L to scroll to and highlight the last repository you added. Mino remembers it across launches and clears the search if it hides that repository.
+- The shortcut for toggling the reflection effect is now Command-G.
+- In Preferences, the reflection sweeps behind the controls and cards.
+
+### Release Notes
+- The reflection sweeps across the repository header and the tags card when visible.
+- Reopening Release Notes after changing the menu scale updates the popover size and wraps the repository description to the new width.
+- Repository descriptions render with consistent contrast in Light, Dark, and High Contrast modes, including when they start with an emoji.
+
 ## [2.4.2] - 2026-12-03
 
 ### Release Notes

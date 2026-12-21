@@ -198,16 +198,17 @@ class SettingsViewController: NSViewController, NSTextFieldDelegate, OAuthWindow
         }
         self.view = view
         
+        setupUI()
+
+        // Keep the reflection behind Preferences controls and cards so it sweeps the background only.
         sheenOverlay.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(sheenOverlay, positioned: .above, relativeTo: nil)
+        view.addSubview(sheenOverlay, positioned: .below, relativeTo: view.subviews.first)
         NSLayoutConstraint.activate([
             sheenOverlay.topAnchor.constraint(equalTo: view.topAnchor),
             sheenOverlay.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             sheenOverlay.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             sheenOverlay.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
-        
-        setupUI()
     }
     
     override func viewDidLoad() {

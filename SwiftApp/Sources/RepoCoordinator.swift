@@ -422,6 +422,7 @@ class RepoCoordinator {
             let newRepo = RepoConfig(name: repoName, source: source, cask: cask, tags: repoMeta.tags ?? [], repoDescription: repoMeta.description)
             ConfigManager.shared.modifyConfig { cfg in
                 cfg.repos.append(newRepo)
+                cfg.lastAddedRepo = repoName
             }
             
             await MainActor.run {

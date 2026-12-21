@@ -303,6 +303,7 @@ class ConfigManager {
         modifyConfig { cfg in
             if !cfg.repos.contains(where: { $0.name == name }) {
                 cfg.repos.append(RepoConfig(name: name, source: source, cask: cask, tags: nil, repoDescription: nil, isFavorite: false))
+                cfg.lastAddedRepo = name
             }
         }
     }

@@ -35,7 +35,7 @@
 - **⚡️ Deep Linking (`mino://`)**: Native URL scheme integration for adding repos/casks (`mino://add/...`), launching notes directly from PopClip/Raycast (`mino://notes/...`), and toggling decorative UI accents (`mino://handle`)
 - **★ Favorites**: Right-click any repository (or hit `CMD + S`) to mark it as a favorite. A gold ★ appears inline — toggles instantly without closing the menu.
 - **🎮 Dual-Player Keyboard Navigation**: Full, conflict-free keyboard navigation. Use Arrow keys and `ENTER` for the main repository list (Player 1), and `WASD`, `TAB`, and `SPACE` for secondary panels (Preferences & Release Notes) simultaneously without modal locking.
-- **✨ Liquid-Crystal Reflection**: Continuous horizontal sheen animation across header, footer, release notes, preferences, and beer mug handle synchronized at 1-minute intervals (toggle with `CMD + L`).
+- **✨ Liquid-Crystal Reflection**: Continuous horizontal sheen animation across header, footer, release notes, preferences, and beer mug handle synchronized at 1-minute intervals (toggle with `CMD + G`).
 - **🌍 Localized**: English, Spanish, French, German, Italian, Portuguese, Mandarin Chinese, Hindi, Arabic, Russian, and Japanese with automatic system detection
 - **🔄 Auto-Start**: Launch at login via native macOS LaunchAgent
 - **🎨 Light & Dark Mode**: Full support, including a forced-dark HUD panel for notifications
@@ -206,7 +206,8 @@ Use these shortcuts while the main menu is open:
 | `CMD + S` | Mark or unmark selected repo as Starred (Favorite) |
 | `CMD + B` | Install or update the focused repo via Homebrew |
 | `CMD + H` | Toggle decorative beer mug handle (ASA) silhouette |
-| `CMD + L` | Toggle liquid-crystal reflection sheen effect |
+| `CMD + G` | Toggle liquid-crystal reflection sheen effect |
+| `CMD + L` | Scroll to and select the last added repository |
 | `CMD + 0` | Reset menu and notes scale to 1.0x (100% / base size) |
 | `CMD + 1..9` | Scale menu and notes from 1.05x (105%) to 1.45x (145%) in +5% steps |
 | `CMD +` / `CMD -` | Step scale up (+5%) or down (-5%) with screen-safe proportion locking |

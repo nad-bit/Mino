@@ -3,5 +3,5 @@
 import Cocoa
 
 struct AppPersonality {
-    static let color = NSColor(srgbRed: 0.8588235294117647, green: 0.4470588235294118, blue: 0.6313725490196078, alpha: 1)
+    static let color = NSColor(srgbRed: 0.3686274509803922, green: 0.5607843137254902, blue: 0.9450980392156862, alpha: 1)
 }

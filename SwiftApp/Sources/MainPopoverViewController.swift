@@ -10,7 +10,7 @@ class MainPopoverViewController: NSViewController {
     private let clipView = FlippedClipView()
     
     // Data Source
-    private var tableRepos: [RepoDisplayData] = []
+    private(set) var tableRepos: [RepoDisplayData] = []
     private var lastRowHeight: CGFloat = 40
     
     // Contenedores fijos para Header y Footer
@@ -615,27 +615,11 @@ class MainPopoverViewController: NSViewController {
                 // Stay at total - 1 (do nothing)
             } else {
                 // Move to nextIndex
-                headerView?.menuDidChangeHighlight(highlightedItem: nil)
-                
                 if let prevView = tableView.view(atColumn: 0, row: currentIdx, makeIfNecessary: false) as? RepoMenuItemView {
                     prevView.clearKeyboardFocus()
                     prevView.setHighlighted(false)
                 }
-                
-                currentlyHighlightedRowIndex = nextIndex
-                tableView.scrollRowToVisible(nextIndex)
-                
-                DispatchQueue.main.async { [weak self] in
-                    guard let self = self else { return }
-                    guard self.currentlyHighlightedRowIndex == nextIndex else { return }
-                    
-                    if let nextView = self.tableView.view(atColumn: 0, row: nextIndex, makeIfNecessary: true) as? RepoMenuItemView {
-                        self.currentlyHighlightedRow?.clearKeyboardFocus()
-                        self.currentlyHighlightedRow?.setHighlighted(false)
-                        self.currentlyHighlightedRow = nextView
-                        nextView.setHighlighted(true)
-                    }
-                }
+                highlightRow(at: nextIndex)
             }
         } else {
             // No highlighted row currently
@@ -643,43 +627,46 @@ class MainPopoverViewController: NSViewController {
                 // If the header was highlighted
                 if direction > 0 {
                     // Moving down from header -> highlight row 0
-                    headerView?.menuDidChangeHighlight(highlightedItem: nil)
-                    currentlyHighlightedRowIndex = 0
-                    tableView.scrollRowToVisible(0)
-                    
-                    DispatchQueue.main.async { [weak self] in
-                        guard let self = self else { return }
-                        guard self.currentlyHighlightedRowIndex == 0 else { return }
-                        
-                        if let nextView = self.tableView.view(atColumn: 0, row: 0, makeIfNecessary: true) as? RepoMenuItemView {
-                            self.currentlyHighlightedRow?.clearKeyboardFocus()
-                            self.currentlyHighlightedRow?.setHighlighted(false)
-                            self.currentlyHighlightedRow = nextView
-                            nextView.setHighlighted(true)
-                        }
-                    }
-                } else {
-                    // Moving up from header -> do nothing
+                    highlightRow(at: 0)
                 }
             } else {
                 // Nothing highlighted yet (e.g. initial state)
                 let startIdx = direction > 0 ? 0 : total - 1
-                currentlyHighlightedRowIndex = startIdx
-                tableView.scrollRowToVisible(startIdx)
-                
-                DispatchQueue.main.async { [weak self] in
-                    guard let self = self else { return }
-                    guard self.currentlyHighlightedRowIndex == startIdx else { return }
-                    
-                    if let nextView = self.tableView.view(atColumn: 0, row: startIdx, makeIfNecessary: true) as? RepoMenuItemView {
-                        self.currentlyHighlightedRow?.clearKeyboardFocus()
-                        self.currentlyHighlightedRow?.setHighlighted(false)
-                        self.currentlyHighlightedRow = nextView
-                        nextView.setHighlighted(true)
-                    }
-                }
+                highlightRow(at: startIdx)
             }
         }
+    }
+
+    func highlightRow(at index: Int) {
+        guard index >= 0, index < tableRepos.count else { return }
+        headerView?.menuDidChangeHighlight(highlightedItem: nil)
+        clearHighlight()
+        currentlyHighlightedRowIndex = index
+        tableView.scrollRowToVisible(index)
+
+        if let nextView = tableView.view(atColumn: 0, row: index, makeIfNecessary: true) as? RepoMenuItemView {
+            currentlyHighlightedRow = nextView
+            nextView.setHighlighted(true)
+        }
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, self.currentlyHighlightedRowIndex == index else { return }
+            if let nextView = self.tableView.view(atColumn: 0, row: index, makeIfNecessary: true) as? RepoMenuItemView {
+                self.currentlyHighlightedRow?.clearKeyboardFocus()
+                self.currentlyHighlightedRow?.setHighlighted(false)
+                self.currentlyHighlightedRow = nextView
+                nextView.setHighlighted(true)
+            }
+        }
+    }
+
+    @discardableResult
+    func revealRepo(named repoName: String) -> Bool {
+        guard let index = tableRepos.firstIndex(where: { $0.repoName.lowercased() == repoName.lowercased() }) else {
+            return false
+        }
+        highlightRow(at: index)
+        return true
     }
     
     enum RepoAction {
@@ -785,17 +772,16 @@ class MainPopoverViewController: NSViewController {
            let notesVC = notesPopover.contentViewController as? ReleaseNotesViewController,
            notesVC.isViewLoaded,
            let win = notesVC.view.window {
-            let notesView = notesVC.view
-            let screenRect = win.convertToScreen(notesView.convert(notesView.bounds, to: nil))
-            participants.append(Participant(
-                screenMinX: screenRect.minX,
-                screenMaxX: screenRect.maxX,
-                localWidth: notesView.bounds.width,
-                height: notesView.bounds.height,
-                sweep: { delay, dur, startX, endX in
-                    notesVC.sweepSheen(delay: delay, duration: dur, startX: startX, endX: endX)
-                }
-            ))
+            for target in notesVC.sheenParticipants {
+                let screenRect = win.convertToScreen(target.view.convert(target.view.bounds, to: nil))
+                participants.append(Participant(
+                    screenMinX: screenRect.minX,
+                    screenMaxX: screenRect.maxX,
+                    localWidth: target.view.bounds.width,
+                    height: target.view.bounds.height,
+                    sweep: target.sweep
+                ))
+            }
         } else if let settingsPopover = appDelegate.settingsPopover,
                   settingsPopover.isShown,
                   let settingsVC = settingsPopover.contentViewController as? SettingsViewController,

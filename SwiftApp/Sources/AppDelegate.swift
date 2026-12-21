@@ -1288,6 +1288,25 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSPopov
         }
     }
     
+    func revealLastAddedRepo() {
+        guard let lastAdded = ConfigManager.shared.config.lastAddedRepo,
+              let matched = ConfigManager.shared.config.repos.first(where: { $0.name.lowercased() == lastAdded.lowercased() }) else {
+            return
+        }
+        if mainPopoverVC.revealRepo(named: matched.name) {
+            return
+        }
+        if !currentSearchQuery.isEmpty || !(searchField?.stringValue.isEmpty ?? true) {
+            if let sf = searchField {
+                sf.clearSearch()
+            } else {
+                filterMenuBySearchQuery("")
+                headerView?.updateSearchOpacity()
+            }
+            _ = mainPopoverVC.revealRepo(named: matched.name)
+        }
+    }
+
     // MARK: - Keyboard Shortcuts
     
     func handleGlobalShortcuts(with event: NSEvent) -> Bool {
@@ -1412,9 +1431,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSPopov
                 let current = ConfigManager.shared.config.beerHandleEnabled ?? true
                 applyBeerHandleState(!current)
                 return true
-            case "l": // CMD+L → Toggle liquid glass reflection sheen
+            case "g": // CMD+G → Toggle liquid glass reflection sheen
                 let current = ConfigManager.shared.config.sheenEffectEnabled ?? true
                 applySheenEffectState(!current)
+                return true
+            case "l": // CMD+L → Reveal last added repository
+                revealLastAddedRepo()
                 return true
             case "c": // CMD+C → Copy GitHub URL
                 mainPopoverVC.triggerActionOnHighlighted(.copy)

@@ -51,6 +51,7 @@ struct AppConfig: Codable {
     var beerHandleEnabled: Bool?
     var menuScale: Double?
     var sheenEffectEnabled: Bool?
+    var lastAddedRepo: String?
     
     enum CodingKeys: String, CodingKey {
         case repos
@@ -65,6 +66,7 @@ struct AppConfig: Codable {
         case beerHandleEnabled = "beer_handle_enabled"
         case menuScale = "menu_scale"
         case sheenEffectEnabled = "sheen_effect_enabled"
+        case lastAddedRepo = "last_added_repo"
     }
     
     // Legacy key for migration from is_compact_mode
@@ -86,6 +88,7 @@ struct AppConfig: Codable {
         beerHandleEnabled = try container.decodeIfPresent(Bool.self, forKey: .beerHandleEnabled)
         menuScale = try container.decodeIfPresent(Double.self, forKey: .menuScale)
         sheenEffectEnabled = try container.decodeIfPresent(Bool.self, forKey: .sheenEffectEnabled)
+        lastAddedRepo = try container.decodeIfPresent(String.self, forKey: .lastAddedRepo)
         
         // Migration: convert legacy is_compact_mode → menuFontSize
         if menuFontSize == nil {

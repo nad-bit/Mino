@@ -2,8 +2,8 @@
 set -e
 
 APP_NAME="Mino"
-VERSION="2.4.2"
-BUILD_NUMBER="334"
+VERSION="2.4.3"
+BUILD_NUMBER="335"
 BUILD_DIR="build"
 
 if [ "$1" == "--test" ]; then
