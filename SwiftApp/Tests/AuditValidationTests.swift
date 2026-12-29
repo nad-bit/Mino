@@ -22,6 +22,7 @@ struct AuditValidationTests {
         let tempConfigDir = "/tmp/mino_test_config_\(UUID().uuidString)"
         try? FileManager.default.createDirectory(atPath: tempConfigDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         setenv("MINO_CONFIG_DIR", tempConfigDir, 1)
+        assertTest(ConfigManager.shared.token == nil, "Audit configuration starts without a Keychain token")
         
         // Backup user's actual disk cache & ETags to prevent wiping ~/.config/Mino/cache.json
         // and avoid exhausting GitHub API rate limit quota during subsequent app launches.
@@ -616,14 +617,13 @@ struct AuditValidationTests {
         let response = HTTPURLResponse(url: URL(string: "https://api.github.com/rate_limit")!, statusCode: 200, httpVersion: nil, headerFields: headers)!
         
         GitHubAPI.shared.clearRateLimits()
-        let hasToken = ConfigManager.shared.token != nil && !ConfigManager.shared.token!.isEmpty
-        GitHubAPI.shared.recordRateLimit(from: response, wasAuthenticated: hasToken)
-        
-        if let current = GitHubAPI.shared.currentRateLimit {
-            assertTest(current.limit == 100 && current.remaining == 99, "Rate limit recorded accurately with explicit wasAuthenticated")
-        } else {
-            assertTest(!hasToken, "Rate limit correctly disregarded if token configuration doesn't match state")
-        }
+        let previousToken = ConfigManager.shared.token
+        defer { ConfigManager.shared.token = previousToken }
+        ConfigManager.shared.token = "mino-audit-fixture"
+        GitHubAPI.shared.recordRateLimit(from: response, wasAuthenticated: true)
+        let current = GitHubAPI.shared.currentRateLimit
+        assertTest(current?.limit == 100 && current?.remaining == 99,
+                   "Authenticated rate limit is recorded with an in-memory test token")
         
         // 3. Verify 401 Unauthorized responses and public 60 limits are NEVER recorded as authenticated
         let resp401 = HTTPURLResponse(url: URL(string: "https://api.github.com/rate_limit")!, statusCode: 401, httpVersion: nil, headerFields: [
@@ -642,9 +642,12 @@ struct AuditValidationTests {
         ])!
         GitHubAPI.shared.clearRateLimits()
         GitHubAPI.shared.recordRateLimit(from: respPublic60, wasAuthenticated: true)
-        if hasToken {
-            assertTest(GitHubAPI.shared.currentRateLimit == nil, "Public limit <= 60 rejected from authenticated rate limit window")
-        }
+        assertTest(GitHubAPI.shared.currentRateLimit == nil, "Public limit <= 60 rejected from authenticated rate limit window")
+
+        ConfigManager.shared.token = nil
+        GitHubAPI.shared.recordRateLimit(from: respPublic60, wasAuthenticated: false)
+        assertTest(GitHubAPI.shared.currentRateLimit?.limit == 60, "Public rate limit is recorded without a token")
+        GitHubAPI.shared.clearRateLimits()
         
         // 4. Verify HUDPanel download completion with separate SHA line and suppressed tooltips
         let destURL = URL(fileURLWithPath: "/tmp/MinoTestAsset.dmg")
@@ -824,6 +827,39 @@ struct AuditValidationTests {
         appDelegate.applyMenuScale(2.5) // beyond max
         let currentMax = ConfigManager.shared.config.menuScale ?? 1.0
         assertTest(currentMax >= 1.0 && currentMax <= 1.9, "applyMenuScale: 2.5 clamped safely to screen maximum (\(currentMax))")
+
+        let compactSteps = [1.00, 1.02, 1.03, 1.05, 1.07, 1.08, 1.10, 1.12, 1.13, 1.15]
+        assertTest(AppDelegate.menuScaleKeyboardSteps(maximum: 1.15) == compactSteps,
+                   "The numbered shortcuts spread the full 100–115% range across all nine levels")
+        let regularSteps = AppDelegate.menuScaleKeyboardSteps(maximum: 1.9)
+        assertTest(regularSteps[3] == 1.15 && regularSteps[9] == 1.45 && regularSteps.last == 1.9,
+                   "Larger screens retain 5% keyboard steps and can reach 190%")
+        assertTest(AppDelegate.menuScaleKeyboardSteps(maximum: 1.0) == Array(repeating: 1, count: 10),
+                   "A display with no zoom headroom keeps every shortcut at 100%")
+
+        final class CompactScaleDelegate: AppDelegate {
+            override func maxAllowedScaleForScreen(_ screen: NSScreen?) -> Double { 1.15 }
+        }
+        let compactDelegate = CompactScaleDelegate()
+        func pressZoomShortcut(_ key: String) {
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                                         timestamp: 0, windowNumber: 0, context: nil, characters: key,
+                                         charactersIgnoringModifiers: key, isARepeat: false, keyCode: 0)!
+            assertTest(compactDelegate.handleGlobalShortcuts(with: event), "Compact scale shortcut Command-\(key) is handled")
+        }
+        pressZoomShortcut("3")
+        assertTest(Constants.effectiveScale == 1.05, "Command-3 selects 105% on a screen capped at 115%")
+        pressZoomShortcut("+")
+        assertTest(Constants.effectiveScale == 1.07, "Command-plus selects the next compact level")
+        pressZoomShortcut("9")
+        assertTest(Constants.effectiveScale == 1.15, "Command-9 reaches the display cap")
+        compactDelegate.applyMenuScale(1.45, showHUD: false)
+        pressZoomShortcut("+")
+        assertTest(ConfigManager.shared.config.menuScale == 1.45, "Stepping above the cap retains the saved larger-display scale")
+        pressZoomShortcut("-")
+        assertTest(Constants.effectiveScale == 1.13, "Command-minus steps down from the effective cap")
+        pressZoomShortcut("0")
+        assertTest(Constants.effectiveScale == 1.0, "Command-0 resets zoom to 100%")
         
         // Test validateAndClampMenuScaleForCurrentScreen
         ConfigManager.shared.modifyConfig { cfg in
@@ -873,6 +909,104 @@ struct AuditValidationTests {
                    "Reopening Release Notes updates descriptionLabel.preferredMaxLayoutWidth")
         assertTest(!scaledNotesVC.descriptionLabel.allowsVibrancy,
                    "Release Notes descriptionLabel disables vibrancy so emoji-leading descriptions render consistently")
+
+        let visibleFrame = NSRect(x: 0, y: 0, width: 1400, height: 680)
+        let leftAnchor = NSRect(x: 80, y: 300, width: 520, height: 32)
+        let besideMenu = AppDelegate.releaseNotesPlacement(in: visibleFrame, relativeTo: leftAnchor, fromStatusBar: false)
+        assertTest(besideMenu.edge == .maxX && besideMenu.limit.width == 784,
+                   "Release Notes moves to the roomier side and fits within it")
+        let centeredAnchor = NSRect(x: 440, y: 300, width: 520, height: 32)
+        let compactNotes = AppDelegate.releaseNotesPlacement(in: visibleFrame, relativeTo: centeredAnchor, fromStatusBar: false)
+        assertTest(compactNotes.edge == .minX && compactNotes.limit.width == 424 && compactNotes.limit.height == visibleFrame.height,
+                   "Release Notes stays beside the menu in a narrow column")
+        let compactRight = AppDelegate.releaseNotesPlacement(in: visibleFrame, relativeTo: centeredAnchor.offsetBy(dx: -60, dy: 0), fromStatusBar: false)
+        assertTest(compactRight.edge == .maxX && compactRight.limit.width == 484,
+                   "Release Notes prefers the side with more room even when both sides are narrow")
+        let wideMenu = NSRect(x: 180, y: 120, width: 1040, height: 240)
+        let aboveMenu = AppDelegate.releaseNotesPlacement(in: visibleFrame, relativeTo: wideMenu, fromStatusBar: false)
+        assertTest(aboveMenu.edge == .maxY && aboveMenu.limit.height == 304,
+                   "Release Notes fits above the menu when there is too little space to either side")
+        let statusBarNotes = AppDelegate.releaseNotesPlacement(in: visibleFrame, relativeTo: leftAnchor, fromStatusBar: true)
+        assertTest(statusBarNotes.edge == .minY && statusBarNotes.limit == visibleFrame.size,
+                   "Release Notes opened from the status item keeps its vertical anchor")
+
+        let notesTextView = scaledNotesVC.view.subviews.compactMap { $0 as? NSStackView }
+            .flatMap(\.arrangedSubviews)
+            .compactMap { ($0 as? NSScrollView)?.documentView as? ReleaseNotesTextView }
+            .first
+        let fullSizeText = notesTextView?.textStorage?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+        scaledNotesVC.setPresentationLimit(NSSize(width: 560, height: 480))
+        scaledNotesVC.loadNotes(for: sampleNotesInfo)
+        let fittedText = notesTextView?.textStorage?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+        assertTest(scaledNotesVC.preferredContentSize == NSSize(width: 560, height: 480) && widthConstraint?.constant == 560,
+                   "Release Notes clamps both dimensions and reflows at the new width")
+        assertTest(fullSizeText != nil && fittedText?.pointSize == fullSizeText?.pointSize,
+                   "Fitting Release Notes leaves the selected font size intact")
+
+        let longName = "NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon"
+        let asset = ReleaseAsset(name: "Release.zip", size: 1024, downloadURL: "https://example.com/Release.zip",
+                                 isSourceArchive: false, downloadCount: 1234)
+        var longNameInfo = RepoInfo(name: longName, body: "Notes body")
+        longNameInfo.assets = [asset]
+        scaledNotesVC.setPresentationLimit(compactNotes.limit)
+        scaledNotesVC.loadNotes(for: longNameInfo)
+        scaledNotesVC.view.setFrameSize(scaledNotesVC.preferredContentSize)
+        scaledNotesVC.view.layoutSubtreeIfNeeded()
+        let title = scaledNotesVC.headerBox.contentView?.subviews.compactMap { $0 as? NSStackView }
+            .flatMap(\.arrangedSubviews).first as? NSTextField
+        let titleParagraph = title?.attributedStringValue.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+        assertTest(scaledNotesVC.preferredContentSize.width == 424 && (title?.frame.width ?? 0) <= 424 &&
+                   (title?.attributedStringValue.size().width ?? 0) > (title?.frame.width ?? 0),
+                   "The reported repository title fits the same compact layout as a short title")
+        assertTest(title?.maximumNumberOfLines == 1 && titleParagraph?.lineBreakMode == .byTruncatingTail && title?.toolTip == longName,
+                   "The attributed title truncates on one line and preserves the full name on hover")
+        let assetsScroll = scaledNotesVC.view.subviews.compactMap { $0 as? NSStackView }
+            .flatMap(\.arrangedSubviews)
+            .compactMap { $0 as? NSScrollView }
+            .first { $0.documentView is NSStackView }
+        assertTest(assetsScroll?.hasHorizontalScroller == true && scaledNotesVC.assetRows.count == 1,
+                   "Files remain accessible in the compact Notes column")
+        scaledNotesVC.setPresentationLimit(nil)
+        assertTest(widthConstraint?.constant == Constants.notesWindowWidth,
+                   "Release Notes recovers its full size when space becomes available")
+
+        let settings = SettingsViewController()
+        Constants.effectiveScale = 1.0
+        settings.updateLayoutForScaleChange(availableSize: nil)
+        let settingsBase = settings.preferredContentSize
+        let control = settings.layoutSegment
+        let baseControlWidth = control.convert(control.bounds, to: settings.view).width
+        let scroll = settings.view.subviews.compactMap { $0 as? NSScrollView }.first
+        let document = scroll?.documentView
+        let mainStack = document?.subviews.first as? NSStackView
+        let formStack = mainStack?.arrangedSubviews.first as? NSStackView
+        let card = formStack?.arrangedSubviews.first as? NSBox
+        let inner = card?.contentView?.subviews.first as? NSStackView
+        let outerPadding = card?.convert(.zero, to: document).x
+        let innerPadding = inner?.convert(.zero, to: card).x
+        let baseLabelSize = settings.intervalLabel.font?.pointSize
+        settings.focusControl(at: 0)
+        Constants.effectiveScale = 1.25
+        settings.updateLayoutForScaleChange(availableSize: nil)
+        assertTest(settingsBase.width > 0 && settingsBase.height > 0 &&
+                   settings.preferredContentSize.width == ceil((settingsBase.width - 60) * 1.25 + 60),
+                   "Preferences grows its content area while keeping fixed padding")
+        assertTest(outerPadding == 16 && card?.convert(.zero, to: document).x == outerPadding &&
+                   innerPadding != nil && inner?.convert(.zero, to: card).x == innerPadding,
+                   "Preferences keeps its outer and card margins during zoom")
+        let zoomedControlWidth = control.convert(control.bounds, to: settings.view).width
+        assertTest(baseControlWidth > 0 && abs(zoomedControlWidth - baseControlWidth * 1.25) < 1,
+                   "Preferences scales the controls' hit geometry")
+        assertTest(baseLabelSize == 10 && settings.intervalLabel.font?.pointSize == 12.5 &&
+                   settings.textSizePicker.width(forSegment: 0) == control.width(forSegment: 0),
+                   "Preferences scales native text and keeps its paired controls aligned")
+        let smallerScreen = NSSize(width: settingsBase.width, height: floor(settingsBase.height * 0.9))
+        settings.updateLayoutForScaleChange(availableSize: smallerScreen)
+        assertTest(settings.preferredContentSize.height <= smallerScreen.height &&
+                   settings.preferredContentSize.width <= smallerScreen.width &&
+                   settings.layoutSegment === control && settings.focusedControlIndex == 0 &&
+                   scroll?.hasVerticalScroller == true,
+                   "Preferences scrolls on a shorter screen while retaining the focused control")
         Constants.effectiveScale = savedEffectiveScale
         
         // 2. Test AppDelegate.findMatchingRepo resolution
@@ -1350,6 +1484,37 @@ struct AuditValidationTests {
             
             cell.removeFromSuperview()
         }
+
+        // Check the tooltips after layout and after reusing the same row with different text.
+        dummyWindow.contentView?.addSubview(cellView)
+        cellView.nameColumnWidth = 90
+        cellView.versionColumnWidth = 72
+
+        func checkTooltips(name: String, version: String, expected: String?, _ description: String) {
+            var tooltipData = data
+            tooltipData.formattedName = name
+            tooltipData.version = version
+            cellView.reconfigure(with: tooltipData)
+            cellView.layoutSubtreeIfNeeded()
+
+            let labels = cellView.subviews.compactMap { $0 as? NSStackView }
+                .flatMap(\.arrangedSubviews).compactMap { $0 as? NSTextField }
+            let nameLabel = labels.first { $0.stringValue == name }
+            let versionLabel = labels.first { $0.stringValue == version }
+            assertTest(nameLabel != nil && versionLabel != nil &&
+                       nameLabel?.toolTip == expected && versionLabel?.toolTip == expected, description)
+        }
+
+        let longName = "nad-bit/Mino-with-a-long-repository-name"
+        let longVersion = "v2.4.3-preview-with-a-long-release-tag"
+        checkTooltips(name: longName, version: longVersion, expected: longName + "\n" + longVersion,
+                      "Both truncated labels show the full name and version in the same order")
+        checkTooltips(name: "Mino", version: longVersion, expected: longVersion,
+                      "Only the version appears in tooltips when the name fits")
+        checkTooltips(name: longName, version: "v2.4.3", expected: longName,
+                      "Only the name appears in tooltips when the version fits")
+        checkTooltips(name: "Mino", version: "v2.4.3", expected: nil,
+                      "Reused labels clear their tooltips when both values fit")
     }
     
     // --------------------------------------------------------------------
@@ -1448,7 +1613,42 @@ struct AuditValidationTests {
             let scrollFrame = window.convertToScreen(NSRect(x: 0, y: 0, width: 400, height: scrollHeight))
             assertTest(handle.positionRelativeTo(popoverWindow: window, scrollAreaFrame: scrollFrame, scrollAreaHeight: scrollHeight),
                        "ASA has a docked position before its entrance animation")
+            var revealCount = 0
+            handle.onRevealUnread = { revealCount += 1 }
+            handle.updateUnreadCount(2)
             handle.showAnimated(relativeTo: window)
+            if let handleView = handle.contentView {
+                let rim = NSPoint(x: handleView.bounds.maxX - 4, y: handleView.bounds.midY)
+                let hole = NSPoint(x: handleView.bounds.width / 4, y: handleView.bounds.midY)
+                assertTest(handle.becomesKeyOnlyIfNeeded && !handle.canBecomeKey && !handle.ignoresMouseEvents,
+                           "ASA receives clicks without taking key focus")
+                assertTest(handleView.hitTest(handleView.convert(rim, to: handleView.superview)) === handleView &&
+                           handleView.hitTest(handleView.convert(hole, to: handleView.superview)) == nil,
+                           "The ASA outline accepts clicks and its transparent hole does not")
+                let tooltipOwner = handleView as? NSViewToolTipOwner
+                let count = NumberFormatter.localizedString(from: 2, number: .decimal)
+                assertTest(tooltipOwner?.view(handleView, stringForToolTip: 0, point: rim, userData: nil).contains(count) == true &&
+                           tooltipOwner?.view(handleView, stringForToolTip: 0, point: hole, userData: nil) == "",
+                           "The ASA tooltip counts unread repositories on the outline")
+                func mouseEvent(_ type: NSEvent.EventType, at point: NSPoint) -> NSEvent {
+                    NSEvent.mouseEvent(with: type, location: handleView.convert(point, to: nil), modifierFlags: [],
+                                       timestamp: 0, windowNumber: handle.windowNumber, context: nil,
+                                       eventNumber: 0, clickCount: 1, pressure: 1)!
+                }
+                handleView.mouseDown(with: mouseEvent(.leftMouseDown, at: rim))
+                handleView.mouseUp(with: mouseEvent(.leftMouseUp, at: rim))
+                assertTest(revealCount == 1, "The ASA click reveals a single unread repository")
+                var outsideClicks = 0
+                handle.onOutsidePress = { outsideClicks += 1 }
+                handle.sendEvent(mouseEvent(.leftMouseDown, at: hole))
+                assertTest(outsideClicks == 1 && revealCount == 1,
+                           "Clicking the ASA hole preserves the popover's outside-click dismissal")
+                handle.updateUnreadCount(0)
+                assertTest(handle.ignoresMouseEvents && !handleView.accessibilityPerformPress(),
+                           "An ASA without unread updates remains decorative")
+            } else {
+                assertTest(false, "ASA has content for hit testing")
+            }
             vc.triggerSheen(force: true)
             let headerStart = sheenStart(in: header)
             let asaStart = handle.contentView.flatMap { sheenStart(in: $0) }
@@ -1539,6 +1739,55 @@ struct AuditValidationTests {
         ConfigManager.shared.removeRepo(named: "beta/newly-added")
         assertTest(appDelegate.handleGlobalShortcuts(with: lastAddedKey), "CMD+L handles missing/deleted last added repo safely")
         assertTest(vc.currentlyHighlightedRowIndex == nil, "CMD+L does not highlight another repo if last added repo was deleted")
+
+        let seenKey = "LastSeenVersions"
+        let savedSeen = UserDefaults.standard.object(forKey: seenKey)
+        let savedCache = appDelegate.repoCache
+        let seen = ["alpha/first": "v1", "omega/other": "v1"]
+        UserDefaults.standard.set(seen, forKey: seenKey)
+        ConfigManager.shared.addRepo(name: "beta/newly-added")
+        ConfigManager.shared.addRepo(name: "gamma/error")
+        appDelegate.repoCache = [
+            "alpha/first": RepoInfo(name: "alpha/first", version: "v2"),
+            "omega/other": RepoInfo(name: "omega/other", version: "v1"),
+            "beta/newly-added": RepoInfo(name: "beta/newly-added", version: "v1"),
+            "gamma/error": RepoInfo(name: "gamma/error", version: "v2", error: "Offline")
+        ]
+        appDelegate.filterMenuBySearchQuery("")
+        let pending = vc.unreadRepoNames
+        assertTest(Set(pending) == ["alpha/first", "beta/newly-added"],
+                   "ASA uses the same unseen-version state as the repo list")
+        let first = vc.revealNextUnreadRepo(after: nil)
+        let second = vc.revealNextUnreadRepo(after: first)
+        assertTest(first == pending[0] && second == pending[1] && vc.currentlyHighlightedRowIndex != nil,
+                   "ASA reveals and highlights unread repositories in menu order")
+        assertTest(vc.revealNextUnreadRepo(after: second) == first,
+                   "ASA wraps to the first unread repository after the last")
+
+        appDelegate.mainPopover = RefreshPopover()
+        appDelegate.popoverIsOpen = true
+        appDelegate.beerHandle = nil
+        appDelegate.filterMenuBySearchQuery("omega")
+        let jumpKey = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                                      timestamp: 0, windowNumber: 0, context: nil, characters: "j",
+                                      charactersIgnoringModifiers: "j", isARepeat: false, keyCode: 38)!
+        assertTest(appDelegate.handleGlobalShortcuts(with: jumpKey) &&
+                   appDelegate.currentSearchQuery.isEmpty &&
+                   vc.currentlyHighlightedRowIndex.flatMap { vc.tableRepos[$0].repoName } == first,
+                   "CMD+J clears a search that hides unread repositories and jumps without the ASA")
+        assertTest(appDelegate.handleGlobalShortcuts(with: jumpKey) &&
+                   vc.currentlyHighlightedRowIndex.flatMap { vc.tableRepos[$0].repoName } == second,
+                   "CMD+J advances to the next unread repository")
+        assertTest(appDelegate.handleGlobalShortcuts(with: jumpKey) &&
+                   vc.currentlyHighlightedRowIndex.flatMap { vc.tableRepos[$0].repoName } == first,
+                   "CMD+J wraps after the last unread repository")
+        appDelegate.popoverIsOpen = false
+        appDelegate.mainPopover = nil
+
+        assertTest(UserDefaults.standard.dictionary(forKey: seenKey) as? [String: String] == seen,
+                   "Unread navigation does not acknowledge a version")
+        UserDefaults.standard.set(savedSeen, forKey: seenKey)
+        appDelegate.repoCache = savedCache
         ConfigManager.shared.modifyConfig { cfg in
             cfg.repos = savedRepos
             cfg.lastAddedRepo = savedLastAdded
@@ -1844,6 +2093,70 @@ struct AuditValidationTests {
 
         let fencedCode = " ```\n| Heading |\n| --- |\n| value |\n```"
         assertTest(!Utils.convertMarkdownToHTML(fencedCode).contains("<table>"), "Fenced code is not parsed as a table")
+
+        // Model the fixed cell widths returned by the HTML importer, independently
+        // of the WebKit service used by AppKit to read HTML.
+        let table = NSTextTable()
+        table.numberOfColumns = 2
+        let imported = NSMutableAttributedString()
+        for row in 0..<2 {
+            for column in 0..<2 {
+                let cell = NSTextTableBlock(table: table, startingRow: row, rowSpan: 1,
+                                            startingColumn: column, columnSpan: 1)
+                cell.setContentWidth(column == 0 ? 300 : 500, type: .absolute)
+                let style = NSMutableParagraphStyle()
+                style.textBlocks = [cell]
+                imported.append(NSAttributedString(string: "Cell\n", attributes: [
+                    .paragraphStyle: style,
+                    .font: NSFont.systemFont(ofSize: 20)
+                ]))
+            }
+        }
+
+        func tableRightEdge(containerWidth: CGFloat) -> CGFloat {
+            let storage = NSTextStorage(attributedString: imported)
+            let layout = NSLayoutManager()
+            let container = NSTextContainer(size: NSSize(width: containerWidth, height: 1000))
+            container.lineFragmentPadding = 0
+            storage.addLayoutManager(layout)
+            layout.addTextContainer(container)
+            layout.ensureLayout(for: container)
+            var rightEdge: CGFloat = 0
+            layout.enumerateLineFragments(forGlyphRange: layout.glyphRange(for: container)) { rect, _, _, _, _ in
+                rightEdge = max(rightEdge, rect.maxX)
+            }
+            return rightEdge
+        }
+
+        assertTest(abs(tableRightEdge(containerWidth: 814) - 800) <= 1,
+                   "Fixed imported widths reproduce the table stopping short at 135% zoom")
+        ReleaseNotesViewController.fitImportedTables(in: imported)
+        let firstCell = (imported.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)?
+            .textBlocks.first as? NSTextTableBlock
+        assertTest(firstCell?.contentWidthValueType == .percentage && firstCell?.contentWidth == 37.5,
+                   "Release Notes preserves the original 300-to-500 column proportions")
+        for width in [374.0, 782.0, 814.0, 878.0] {
+            assertTest(abs(tableRightEdge(containerWidth: width) - width) <= 1,
+                       "Release Notes tables fill the available \(width) pt text area")
+        }
+
+        let spanningTable = NSTextTable()
+        spanningTable.numberOfColumns = 2
+        let tallCell = NSTextTableBlock(table: spanningTable, startingRow: 0, rowSpan: 2,
+                                        startingColumn: 0, columnSpan: 1)
+        let lowerCell = NSTextTableBlock(table: spanningTable, startingRow: 1, rowSpan: 1,
+                                         startingColumn: 1, columnSpan: 1)
+        tallCell.setContentWidth(200, type: .absolute)
+        lowerCell.setContentWidth(600, type: .absolute)
+        let spans = NSMutableAttributedString()
+        for cell in [tallCell, lowerCell] {
+            let style = NSMutableParagraphStyle()
+            style.textBlocks = [cell]
+            spans.append(NSAttributedString(string: "Cell\n", attributes: [.paragraphStyle: style]))
+        }
+        ReleaseNotesViewController.fitImportedTables(in: spans)
+        assertTest(tallCell.contentWidth == 25 && lowerCell.contentWidth == 75,
+                   "Row-spanning cells contribute to the width of every row they occupy")
     }
 
     static func testSettingsShortcutAndPopoverLifecycle() {
@@ -1895,5 +2208,18 @@ struct AuditValidationTests {
         appDelegate.settingsPopover = nil
         appDelegate.openSettingsWindow(nil)
         assertTest(appDelegate.settingsPopover == nil, "Preferences cannot open after the main menu starts closing")
+
+        let about = AboutViewController()
+        var greetingCount = 0
+        about.onEyeGreeting = { greetingCount += 1 }
+        let eye = about.view.subviews.compactMap { $0 as? NSStackView }
+            .flatMap(\.arrangedSubviews).compactMap { $0 as? NSStackView }
+            .flatMap(\.arrangedSubviews).compactMap { $0 as? AboutEyeButton }.first
+        assertTest(eye?.accessibilityLabel() == "Mino", "The About eye is exposed as an accessible button")
+        eye?.playReaction(reduceMotion: true)
+        assertTest(greetingCount == 0, "Reduced Motion skips the animated tentacle greeting")
+        eye?.playReaction(reduceMotion: false)
+        assertTest(greetingCount == 1, "The About eye forwards one greeting per activation")
+        about.viewWillDisappear()
     }
 }

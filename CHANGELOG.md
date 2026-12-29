@@ -5,6 +5,32 @@ All notable changes to Mino will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.4.4] - 2026-12-29
+
+### About Mino
+
+- Minor tentacles added...
+- Three tentacles sway around the About popover and gather on one side when space is tight. Reduce Motion keeps them still.
+- About Mino has a small Easter egg that respects Reduce Motion.
+
+### Menu & Preferences
+
+- Click the beer mug handle (ASA) to cycle through repositories with unread updates in menu order. Hover over the handle to see the count. If search is hiding pending repositories, Mino clears it before jumping to the next one.
+- Press Command-J to jump to the next repository with unread updates, even when the ASA is hidden.
+- On screens capped below 145%, Command-1 through Command-9 spread across the available zoom range. Command-plus and Command-minus follow the same steps on those displays.
+- Preferences scales its text, icons, and controls with the menu while keeping its margins and card spacing fixed. The focused control stays selected, and the panel scrolls when the screen is too short.
+- When a repository name and version are both truncated, either tooltip shows the full name on the first line and the full version underneath.
+
+### Release Notes
+
+- Notes fits into the available space beside the menu and can open above or below it when the sides are too narrow. The text wraps at the available width and keeps its selected size.
+- Tables fill the available text width at any zoom level and keep their column proportions in narrow popovers.
+- Long repository titles stay on one line with an ellipsis. Hover to read the full name. The Files tab can scroll horizontally when download details need more room.
+
+### Build & Testing
+
+- The audit runner starts without reading the macOS Keychain. Authenticated rate-limit checks use a fictitious token in memory.
+
 ## [2.4.3] - 2026-12-21 - Deminos tus Ojos
 
 ### Menu & Preferences

@@ -233,8 +233,10 @@ class ConfigManager {
             }
         }
         
-        // Load token from Keychain
+        // The audit runner supplies its own in-memory credentials.
+        #if !MINO_AUDIT_TESTS
         self.token = getTokenFromKeychain()
+        #endif
     }
     
     /// Atomically mutates the configuration under lock and saves it by default.

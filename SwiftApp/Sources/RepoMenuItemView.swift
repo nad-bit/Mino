@@ -1023,9 +1023,9 @@ class RepoMenuItemView: NSView {
             let fullVersion = displayData.version
             
             if isVersionTruncated, let ver = fullVersion {
-                // Show full version tooltip on BOTH version badge and repository name
-                versionLabel.toolTip = ver
-                titleLabel.toolTip = isNameTruncated ? "\(displayData.formattedName)\n\(ver)" : ver
+                let tooltip = isNameTruncated ? "\(displayData.formattedName)\n\(ver)" : ver
+                versionLabel.toolTip = tooltip
+                titleLabel.toolTip = tooltip
                 subtitleLabel.toolTip = isNameTruncated ? displayData.formattedName : nil
             } else if isNameTruncated {
                 // Only repository name is truncated

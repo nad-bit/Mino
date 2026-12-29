@@ -16,8 +16,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSPopov
     var mainPopover: NSPopover?
     var mainPopoverVC: MainPopoverViewController!
     var releaseNotesPopover: NSPopover?
+    private weak var releaseNotesAnchor: NSView?
     var settingsPopover: NSPopover?
     var aboutPopover: NSPopover?
+    private var aboutTentacles: AboutTentaclePanel?
     var lastSettingsCloseTime: Date?
     private var settingsFocusWorkItem: DispatchWorkItem?
     
@@ -54,6 +56,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSPopov
     // Beer Handle (ASA)
     var beerHandle: BeerHandlePanel?
     private var beerHandleShowWorkItem: DispatchWorkItem?
+    private var lastRevealedUnreadRepo: String?
     
 
     
@@ -328,31 +331,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSPopov
         // Update effective scale in memory without clobbering user's persistent preference
         Constants.effectiveScale = effectiveScale
         
-        DispatchQueue.main.async {
-            let notesPopover = self.releaseNotesPopover
-            let notesVC = notesPopover?.contentViewController as? ReleaseNotesViewController
-            let isNotesShown = notesPopover?.isShown == true
-            let currentNotesRepo = notesVC?.currentRepoName
-
-            self.mainPopoverVC?.updateLayoutForScaleChange()
-            if let targetSize = self.mainPopoverVC?.preferredContentSize {
-                self.mainPopover?.contentSize = targetSize
-            }
-            if isNotesShown, let vc = notesVC, let popover = notesPopover, let repo = currentNotesRepo {
-                vc.updateLayoutForScaleChange()
-                popover.contentSize = vc.preferredContentSize
-                
-                if let anchor = self.mainPopoverVC.repoViews.first(where: { $0.repoName == repo }) {
-                    let edge: NSRectEdge = (anchor == self.statusItem?.button) ? .minY : .minX
-                    if popover.isShown {
-                        popover.close()
-                    }
-                    popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: edge)
-                } else {
-                    popover.close()
-                }
-            }
-        }
+        DispatchQueue.main.async { self.updateScaledPopovers() }
     }
     
     @objc private func screenParametersDidChange() {
@@ -360,54 +339,63 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSPopov
     }
     
     func applyMenuScale(_ newScale: Double, showHUD: Bool = true) {
-        // Calculate max scale based on visible screen height to strictly preserve uniform menu proportions
-        let screen = (mainPopoverVC?.view.window?.screen) ?? (statusItem?.button?.window?.screen) ?? NSScreen.main ?? NSScreen.screens.first
-        let maxAllowedScale = maxAllowedScaleForScreen(screen)
-        
-        let rounded = round(newScale * 20.0) / 20.0 // 5% steps (0.05)
-        let clampedPreferred = max(Constants.menuScaleMin, min(Constants.menuScaleMax, rounded))
+        let rounded = round(newScale * 20.0) / 20.0
+        setMenuScale(rounded, maximum: menuScaleScreenLimit, showHUD: showHUD)
+    }
+
+    private var menuScaleScreenLimit: Double {
+        maxAllowedScaleForScreen(mainPopoverVC?.view.window?.screen)
+    }
+
+    static func menuScaleKeyboardSteps(maximum: Double) -> [Double] {
+        let minimum = Int((Constants.menuScaleMin * 100).rounded())
+        let maximum = Int((maximum * 100).rounded())
+        let numberedSteps = 9
+        let regularStep = 5
+        if maximum - minimum < numberedSteps * regularStep {
+            return (0...numberedSteps).map { index in
+                let offset = Double((maximum - minimum) * index) / Double(numberedSteps)
+                return Double(minimum + Int(offset.rounded())) / 100
+            }
+        }
+        return stride(from: minimum, through: maximum, by: regularStep).map { Double($0) / 100 }
+    }
+
+    private func selectMenuScaleShortcut(_ index: Int) {
+        let maximum = menuScaleScreenLimit
+        let steps = Self.menuScaleKeyboardSteps(maximum: maximum)
+        setMenuScale(steps[index], maximum: maximum)
+    }
+
+    private func stepMenuScale(increasing: Bool) {
+        let maximum = menuScaleScreenLimit
+        let steps = Self.menuScaleKeyboardSteps(maximum: maximum)
+        let preferred = ConfigManager.shared.config.menuScale ?? Constants.menuScaleMin
+        let current = min(preferred, maximum)
+        let next = increasing ? steps.first { $0 > current } : steps.last { $0 < current }
+        setMenuScale(next ?? preferred, maximum: maximum)
+    }
+
+    private func setMenuScale(_ newScale: Double, maximum maxAllowedScale: Double, showHUD: Bool = true) {
+        let clampedPreferred = max(Constants.menuScaleMin, min(Constants.menuScaleMax, newScale))
         let effective = min(clampedPreferred, maxAllowedScale)
-        
-        ConfigManager.shared.modifyConfig { cfg in
-            cfg.menuScale = clampedPreferred
+        let scaleChanged = Constants.effectiveScale != effective
+        if ConfigManager.shared.config.menuScale != clampedPreferred {
+            ConfigManager.shared.modifyConfig { cfg in
+                cfg.menuScale = clampedPreferred
+            }
         }
         Constants.effectiveScale = effective
         
         DispatchQueue.main.async {
-            let notesPopover = self.releaseNotesPopover
-            let notesVC = notesPopover?.contentViewController as? ReleaseNotesViewController
-            let isNotesShown = notesPopover?.isShown == true
-            let currentNotesRepo = notesVC?.currentRepoName
-
-            // 1. Update Main Popover
-            self.mainPopoverVC?.updateLayoutForScaleChange()
-            if let targetSize = self.mainPopoverVC?.preferredContentSize {
-                self.mainPopover?.contentSize = targetSize
-            }
+            if scaleChanged { self.updateScaledPopovers() }
             
-            // 2. Update Release Notes if open
-            if isNotesShown, let vc = notesVC, let popover = notesPopover, let repo = currentNotesRepo {
-                vc.updateLayoutForScaleChange()
-                popover.contentSize = vc.preferredContentSize
-                
-                if let anchor = self.mainPopoverVC.repoViews.first(where: { $0.repoName == repo }) {
-                    let edge: NSRectEdge = (anchor == self.statusItem?.button) ? .minY : .minX
-                    if popover.isShown {
-                        popover.close()
-                    }
-                    popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: edge)
-                } else {
-                    popover.close()
-                }
-            }
-            
-            // 3. Show HUDPanel feedback with percentage (e.g. "120%")
             if showHUD {
                 let percent = Int(round(effective * 100))
-                let isAtMax = (rounded > maxAllowedScale && effective == maxAllowedScale)
+                let isAtMax = effective == maxAllowedScale
                 let subtitle = isAtMax ? "\(percent)% (Max)" : "\(percent)%"
                 let scaleIcon = NSImage(systemSymbolName: "arrow.up.left.and.arrow.down.right", accessibilityDescription: "Scale")
-                let popoverWindows = [self.mainPopover, notesPopover, self.settingsPopover, self.aboutPopover, self.addRepoPopover].compactMap { popover -> NSWindow? in
+                let popoverWindows = [self.mainPopover, self.releaseNotesPopover, self.settingsPopover, self.aboutPopover, self.addRepoPopover].compactMap { popover -> NSWindow? in
                     guard let popover, popover.isShown else { return nil }
                     return popover.contentViewController?.view.window
                 }
@@ -415,6 +403,92 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSPopov
                                      image: scaleIcon, above: popoverWindows)
             }
         }
+    }
+
+    private func updateScaledPopovers() {
+        let openNotes = releaseNotesPopover?.isShown == true ? releaseNotesPopover : nil
+        let notesController = openNotes?.contentViewController as? ReleaseNotesViewController
+        let statusButton = statusItem?.button
+        let notesOpenedFromStatusBar = releaseNotesAnchor != nil && releaseNotesAnchor === statusButton
+
+        mainPopoverVC?.updateLayoutForScaleChange()
+        if let targetSize = mainPopoverVC?.preferredContentSize {
+            mainPopover?.contentSize = targetSize
+        }
+
+        if let popover = settingsPopover, popover.isShown, let headerView,
+           let controller = popover.contentViewController as? SettingsViewController {
+            sizeSettingsPopover(popover, controller: controller, relativeTo: headerView)
+        }
+
+        guard let popover = openNotes, let controller = notesController, let repo = controller.currentRepoName else { return }
+        let anchor: NSView? = notesOpenedFromStatusBar ? statusButton :
+            mainPopoverVC?.repoViews.first(where: { $0.repoName == repo })
+        guard let anchor, anchor.window != nil else {
+            popover.close()
+            return
+        }
+
+        let placement = prepareReleaseNotes(controller, relativeTo: anchor)
+        controller.updateLayoutForScaleChange()
+        if popover.isShown { popover.close() }
+        popover.contentSize = controller.preferredContentSize
+        popover.show(relativeTo: placement.view.bounds, of: placement.view, preferredEdge: placement.edge)
+    }
+
+    private func usablePopoverFrame(relativeTo anchor: NSView) -> NSRect? {
+        guard let screen = anchor.window?.screen ?? NSScreen.main else { return nil }
+        // Leave room for the native arrow and clearance from the screen edges.
+        let frame = screen.visibleFrame.insetBy(dx: 20, dy: 20).integral
+        return frame.isEmpty ? nil : frame
+    }
+
+    private func sizeSettingsPopover(_ popover: NSPopover, controller: SettingsViewController, relativeTo anchor: NSView) {
+        controller.updateLayoutForScaleChange(availableSize: usablePopoverFrame(relativeTo: anchor)?.size)
+        if popover.contentSize != controller.preferredContentSize {
+            popover.contentSize = controller.preferredContentSize
+        }
+    }
+
+    func prepareReleaseNotes(_ controller: ReleaseNotesViewController, relativeTo anchor: NSView)
+        -> (view: NSView, edge: NSRectEdge) {
+        releaseNotesAnchor = anchor
+        let fromStatusBar = anchor === statusItem?.button
+        guard let frame = usablePopoverFrame(relativeTo: anchor), let window = anchor.window else {
+            controller.setPresentationLimit(nil)
+            return (anchor, fromStatusBar ? .minY : .minX)
+        }
+        // Fit beside the entire menu window. The row still supplies the native arrow's anchor.
+        let placement = Self.releaseNotesPlacement(in: frame, relativeTo: window.frame, fromStatusBar: fromStatusBar)
+        controller.setPresentationLimit(placement.limit)
+        let vertical = placement.edge == .minY || placement.edge == .maxY
+        let positioningView = vertical && !fromStatusBar ? (window.contentView ?? anchor) : anchor
+        return (positioningView, placement.edge)
+    }
+
+    static func releaseNotesPlacement(in frame: NSRect, relativeTo anchor: NSRect, fromStatusBar: Bool)
+        -> (limit: NSSize, edge: NSRectEdge) {
+        guard !fromStatusBar else { return (frame.size, .minY) }
+        let clearance: CGFloat = 16
+        let minimumCompactExtent: CGFloat = 240
+        let desiredWidth = Constants.notesWindowWidth
+        let left = floor(anchor.minX - frame.minX - clearance)
+        let right = floor(frame.maxX - anchor.maxX - clearance)
+        let useLeft = left >= desiredWidth || left >= right
+        let sideWidth = useLeft ? left : right
+        let sideEdge: NSRectEdge = useLeft ? .minX : .maxX
+        if sideWidth >= minimumCompactExtent {
+            return (NSSize(width: min(sideWidth, frame.width), height: frame.height), sideEdge)
+        }
+
+        // An edge of the menu can still fit a shorter Notes view when neither side has room.
+        let below = floor(anchor.minY - frame.minY - clearance)
+        let above = floor(frame.maxY - anchor.maxY - clearance)
+        let verticalSpace = max(below, above)
+        if verticalSpace >= minimumCompactExtent {
+            return (NSSize(width: frame.width, height: min(verticalSpace, frame.height)), below >= above ? .minY : .maxY)
+        }
+        return (frame.size, sideEdge)
     }
     
     static func findMatchingRepo(for target: String, in repos: [RepoConfig]) -> RepoConfig? {
@@ -673,7 +747,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSPopov
         hideInformationalWindows(except: aboutPopover)
         if aboutPopover == nil {
             let popover = NSPopover()
-            popover.contentViewController = AboutViewController()
+            let controller = AboutViewController()
+            controller.onEyeGreeting = { [weak self] in self?.aboutTentacles?.greet() }
+            popover.contentViewController = controller
+            popover.delegate = self
             popover.behavior = .transient
             popover.animates = Constants.popoverAnimates
             self.aboutPopover = popover
@@ -690,10 +767,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSPopov
                 // CRITICAL: Delaying activation and key state slightly to allow the click event to finish.
                 // This ensures the popover can become key and thus handle 'transient' dismissal correctly.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                    guard popover.isShown else { return }
                     NSApp.activate(ignoringOtherApps: true)
                     if let window = popover.contentViewController?.view.window {
                         window.makeKeyAndOrderFront(nil)
                         window.makeFirstResponder(popover.contentViewController?.view)
+                        self.showAboutTentacles()
                     }
                 }
             }
@@ -814,6 +893,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSPopov
             }
             // The header keeps Preferences attached to the menu, including near screen edges.
             let anchor = NSRect(x: 0, y: 0, width: headerView.bounds.width, height: 0)
+            if let controller = popover.contentViewController as? SettingsViewController {
+                sizeSettingsPopover(popover, controller: controller, relativeTo: headerView)
+            }
             popover.show(relativeTo: anchor, of: headerView, preferredEdge: .minX)
 
             // Let the initiating click finish before giving the popover keyboard focus.
@@ -1040,6 +1122,21 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSPopov
     }
     
     // MARK: - Beer Handle (ASA)
+
+    private func unreadRepositoryCount() -> Int {
+        let seen = UserDefaults.standard.dictionary(forKey: "LastSeenVersions") as? [String: String] ?? [:]
+        return ConfigManager.shared.config.repos.filter { repo in
+            repoCache[repo.name]?.hasUnseenVersion(lastSeenVersion: seen[repo.name]) == true
+        }.count
+    }
+
+    private func revealNextUnreadRepo() {
+        guard popoverIsOpen, mainPopover?.isShown == true, let mainPopoverVC else { return }
+        if !currentSearchQuery.isEmpty && mainPopoverVC.unreadRepoNames.count < unreadRepositoryCount() {
+            clearMenuSearch()
+        }
+        lastRevealedUnreadRepo = mainPopoverVC.revealNextUnreadRepo(after: lastRevealedUnreadRepo)
+    }
     
     func showRefreshReflection() {
         guard popoverIsOpen, mainPopover?.isShown == true else { return }
@@ -1094,6 +1191,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSPopov
         // so it resizes/repositions smoothly as search query or menu content changes
         if beerHandle?.isCurrentlyVisible == true,
            let popoverWindow = mainPopover?.contentViewController?.view.window {
+            beerHandle?.updateUnreadCount(unreadRepositoryCount())
             let scrollAreaFrame = mainPopoverVC.scrollAreaFrameInScreenCoordinates
             let positioned = beerHandle?.positionRelativeTo(
                 popoverWindow: popoverWindow,
@@ -1154,8 +1252,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSPopov
         
         // Create handle lazily
         if beerHandle == nil {
-            beerHandle = BeerHandlePanel()
+            let handle = BeerHandlePanel()
+            handle.onRevealUnread = { [weak self] in self?.revealNextUnreadRepo() }
+            handle.onOutsidePress = { [weak self] in self?.mainPopover?.close() }
+            beerHandle = handle
         }
+        beerHandle?.updateUnreadCount(unreadRepositoryCount())
         
         // Position relative to the popover window
         // IMPORTANT: Do NOT use addChildWindow — it breaks NSPopover's
@@ -1183,6 +1285,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSPopov
         
         if popover == mainPopover {
             popoverIsOpen = true
+            lastRevealedUnreadRepo = nil
             lastMainPopoverOpenTime = Date()
             
             // Start the 1-minute anchored sheen cycle while menu is open
@@ -1200,9 +1303,25 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSPopov
         }
     }
     
+    func popoverDidShow(_ notification: Notification) {
+        guard let popover = notification.object as? NSPopover, popover == aboutPopover else { return }
+        showAboutTentacles()
+    }
+
+    private func showAboutTentacles() {
+        guard let anchorView = aboutPopover?.contentViewController?.view, anchorView.window != nil else { return }
+        let tentacles = aboutTentacles ?? AboutTentaclePanel()
+        aboutTentacles = tentacles
+        tentacles.show(attachedTo: anchorView)
+    }
+
     func popoverWillClose(_ notification: Notification) {
-        guard let popover = notification.object as? NSPopover,
-              popover == mainPopover || popover == settingsPopover else { return }
+        guard let popover = notification.object as? NSPopover else { return }
+        if popover == aboutPopover {
+            aboutTentacles?.hide()
+            return
+        }
+        guard popover == mainPopover || popover == settingsPopover else { return }
         settingsFocusWorkItem?.cancel()
         settingsFocusWorkItem = nil
         if popover == mainPopover {
@@ -1297,13 +1416,17 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSPopov
             return
         }
         if !currentSearchQuery.isEmpty || !(searchField?.stringValue.isEmpty ?? true) {
-            if let sf = searchField {
-                sf.clearSearch()
-            } else {
-                filterMenuBySearchQuery("")
-                headerView?.updateSearchOpacity()
-            }
+            clearMenuSearch()
             _ = mainPopoverVC.revealRepo(named: matched.name)
+        }
+    }
+
+    private func clearMenuSearch() {
+        if let searchField {
+            searchField.clearSearch()
+        } else {
+            filterMenuBySearchQuery("")
+            headerView?.updateSearchOpacity()
         }
     }
 
@@ -1358,45 +1481,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSPopov
         }
         
         // 2. Global App Shortcuts (CMD + ...)
-        if modifiers == .command {
-            switch event.charactersIgnoringModifiers?.lowercased() {
-            case "0":
-                applyMenuScale(1.0)
+        if modifiers == .command, let shortcut = event.charactersIgnoringModifiers?.lowercased() {
+            if let index = Int(shortcut), shortcut.count == 1, (0...9).contains(index) {
+                selectMenuScaleShortcut(index)
                 return true
-            case "1":
-                applyMenuScale(1.05)
-                return true
-            case "2":
-                applyMenuScale(1.10)
-                return true
-            case "3":
-                applyMenuScale(1.15)
-                return true
-            case "4":
-                applyMenuScale(1.20)
-                return true
-            case "5":
-                applyMenuScale(1.25)
-                return true
-            case "6":
-                applyMenuScale(1.30)
-                return true
-            case "7":
-                applyMenuScale(1.35)
-                return true
-            case "8":
-                applyMenuScale(1.40)
-                return true
-            case "9":
-                applyMenuScale(1.45)
-                return true
-            case "+", "=":
-                let current = ConfigManager.shared.config.menuScale ?? 1.0
-                applyMenuScale(round((current + 0.05) * 20.0) / 20.0)
-                return true
-            case "-":
-                let current = ConfigManager.shared.config.menuScale ?? 1.0
-                applyMenuScale(round((current - 0.05) * 20.0) / 20.0)
+            }
+            switch shortcut {
+            case "+", "=", "-":
+                stepMenuScale(increasing: shortcut != "-")
                 return true
             case "s": // CMD+S -> Toggle favorite
                 mainPopoverVC.triggerActionOnHighlighted(.favorite)
@@ -1437,6 +1529,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSPopov
                 return true
             case "l": // CMD+L → Reveal last added repository
                 revealLastAddedRepo()
+                return true
+            case "j": // CMD+J → Jump to the next unread repository
+                revealNextUnreadRepo()
                 return true
             case "c": // CMD+C → Copy GitHub URL
                 mainPopoverVC.triggerActionOnHighlighted(.copy)

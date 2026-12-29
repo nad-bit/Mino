@@ -2,18 +2,28 @@
 set -e
 
 APP_NAME="Mino"
-VERSION="2.4.3"
-BUILD_NUMBER="335"
+VERSION="2.4.4"
+BUILD_NUMBER="336"
 BUILD_DIR="build"
 
-if [ "$1" == "--test" ]; then
-    echo "🧪 Compiling and running verification tests with production sources..."
+run_audit_tests() {
+    echo "🧪 Running validation tests with an isolated token configuration..."
     mkdir -p "$BUILD_DIR"
     mkdir -p /tmp/clang-module-cache
-    TEST_SOURCES=$(ls Sources/*.swift | grep -v "Sources/main.swift")
-    swiftc -module-cache-path /tmp/clang-module-cache $TEST_SOURCES Tests/AuditValidationTests.swift -o "$BUILD_DIR/audit_test_runner"
+    local test_sources=()
+    local source
+    for source in Sources/*.swift; do
+        if [ "$source" != "Sources/main.swift" ]; then
+            test_sources+=("$source")
+        fi
+    done
+    swiftc -D MINO_AUDIT_TESTS -module-cache-path /tmp/clang-module-cache "${test_sources[@]}" Tests/AuditValidationTests.swift -o "$BUILD_DIR/audit_test_runner"
     "$BUILD_DIR/audit_test_runner"
     rm -f "$BUILD_DIR/audit_test_runner"
+}
+
+if [ "$1" == "--test" ]; then
+    run_audit_tests
     exit 0
 fi
 
@@ -130,11 +140,7 @@ with open("'"$BUILD_DIR"'/AppIcon.icns", "wb") as f:
         echo "⚠️  Warning: global icon.png generation failed."
     fi
 
-    echo "🧪 Running validation tests against production sources..."
-    TEST_SOURCES=$(ls Sources/*.swift | grep -v "Sources/main.swift")
-    swiftc -module-cache-path /tmp/clang-module-cache $TEST_SOURCES Tests/AuditValidationTests.swift -o "$BUILD_DIR/audit_test_runner"
-    "$BUILD_DIR/audit_test_runner"
-    rm -f "$BUILD_DIR/audit_test_runner"
+    run_audit_tests
 
     echo "📝 Creating App Structures..."
     create_app_structure "$APP_ARM64"

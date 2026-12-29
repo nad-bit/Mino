@@ -3,9 +3,11 @@ import QuartzCore
 
 class AddRepoViewController: NSViewController, NSTextFieldDelegate, NSWindowDelegate {
     private var inputField: NSTextField!
-    private var eyeImageView: NSImageView!
+    private let eyeButton = AddRepoEyeButton(frame: .zero)
     private var clipboardTimer: Timer?
     private var okButton: NSButton!
+    private var closeWorkItem: DispatchWorkItem?
+    private var errorTintReset: DispatchWorkItem?
     
     // Callback to pass data back to AppDelegate/Coordinator
     var completionHandler: ((String?, String?, String?, @escaping (Bool) -> Void) -> Void)?
@@ -34,18 +36,10 @@ class AddRepoViewController: NSViewController, NSTextFieldDelegate, NSWindowDele
             rootView.heightAnchor.constraint(equalToConstant: 145)
         ])
         
-        // Animated Eye Icon - The centerpiece
-        eyeImageView = NSImageView()
-        eyeImageView.translatesAutoresizingMaskIntoConstraints = false
-        eyeImageView.image = FelineEyeIcon.createIcon(size: NSSize(width: 60, height: 40))
-        eyeImageView.contentTintColor = Utils.appIconColor
-        eyeImageView.imageScaling = .scaleProportionallyUpOrDown
-        eyeImageView.wantsLayer = true
-        mainStack.addArrangedSubview(eyeImageView)
-        
-        let clickGesture = NSClickGestureRecognizer(target: self, action: #selector(eyeClicked))
-        eyeImageView.addGestureRecognizer(clickGesture)
-        eyeImageView.toolTip = Translations.get("close")
+        eyeButton.translatesAutoresizingMaskIntoConstraints = false
+        eyeButton.target = self
+        eyeButton.action = #selector(eyeClicked)
+        mainStack.addArrangedSubview(eyeButton)
         
         // Input Area - Focused, single-line, efficient
         inputField = NSTextField()
@@ -85,8 +79,8 @@ class AddRepoViewController: NSViewController, NSTextFieldDelegate, NSWindowDele
         mainStack.addArrangedSubview(okButton)
         
         NSLayoutConstraint.activate([
-            eyeImageView.widthAnchor.constraint(equalToConstant: 60),
-            eyeImageView.heightAnchor.constraint(equalToConstant: 40),
+            eyeButton.widthAnchor.constraint(equalToConstant: 60),
+            eyeButton.heightAnchor.constraint(equalToConstant: 40),
             inputField.widthAnchor.constraint(equalTo: mainStack.widthAnchor, constant: -20),
             underline.heightAnchor.constraint(equalToConstant: 1),
             underline.widthAnchor.constraint(equalTo: inputField.widthAnchor, multiplier: 0.8),
@@ -106,7 +100,8 @@ class AddRepoViewController: NSViewController, NSTextFieldDelegate, NSWindowDele
         // Ensure focus and scroll reset are applied after the window is fully on screen
         if let window = view.window {
             window.delegate = self
-            window.makeFirstResponder(inputField)
+            focusInput()
+            eyeButton.startFollowingPointer(in: view)
         }
     }
     
@@ -114,12 +109,16 @@ class AddRepoViewController: NSViewController, NSTextFieldDelegate, NSWindowDele
         super.viewWillDisappear()
         clipboardTimer?.invalidate()
         clipboardTimer = nil
-        eyeImageView.layer?.removeAllAnimations()
+        closeWorkItem?.cancel()
+        closeWorkItem = nil
+        errorTintReset?.cancel()
+        errorTintReset = nil
+        eyeButton.stopFollowingPointer()
+        eyeButton.layer?.removeAllAnimations()
     }
     
-    func resetAndPrepare() {
-        eyeImageView.image = FelineEyeIcon.createIcon(size: NSSize(width: 60, height: 40))
-        eyeImageView.contentTintColor = Utils.appIconColor
+    private func resetAndPrepare() {
+        eyeButton.resetAppearance()
         
         checkClipboardForRepo()
         
@@ -130,49 +129,35 @@ class AddRepoViewController: NSViewController, NSTextFieldDelegate, NSWindowDele
             }
         }
         
-        startEyeAnimation()
-        self.view.window?.makeFirstResponder(inputField)
+        focusInput()
     }
-    
-    private func startEyeAnimation() {
-        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
-            eyeImageView.layer?.removeAllAnimations()
-            eyeImageView.alphaValue = 1.0
-            return
-        }
-        
-        eyeImageView.layer?.removeAllAnimations()
-        let breatheAnimation = CABasicAnimation(keyPath: "opacity")
-        breatheAnimation.fromValue = 1.0
-        breatheAnimation.toValue = 0.4
-        breatheAnimation.duration = 2.0
-        breatheAnimation.autoreverses = true
-        breatheAnimation.repeatCount = .infinity
-        breatheAnimation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        eyeImageView.layer?.add(breatheAnimation, forKey: "breathingEye")
+
+    func focusInput() {
+        view.window?.makeFirstResponder(inputField)
     }
     
     @objc private func eyeClicked() {
-        eyeImageView.layer?.removeAllAnimations()
-        eyeImageView.alphaValue = 1.0
-        
-        eyeImageView.image = FelineEyeIcon.createSlashIcon(size: NSSize(width: 60, height: 40))
-        eyeImageView.contentTintColor = .systemRed
+        guard closeWorkItem == nil else { return }
+        errorTintReset?.cancel()
+        errorTintReset = nil
+        eyeButton.layer?.removeAllAnimations()
+        eyeButton.showCloseFeedback()
         
         if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             let shake = CAKeyframeAnimation(keyPath: "transform.translation.x")
             shake.timingFunction = CAMediaTimingFunction(name: .linear)
             shake.duration = 0.4
             shake.values = [-6.0, 6.0, -5.0, 5.0, -4.0, 4.0, -2.0, 2.0, 0.0]
-            eyeImageView.layer?.add(shake, forKey: "shakeNode")
+            eyeButton.layer?.add(shake, forKey: "shakeNode")
         }
         
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
-            guard self != nil else { return }
-            if let delegate = NSApp.delegate as? AppDelegate {
-                delegate.addRepoPopover?.close()
-            }
+        let close = DispatchWorkItem { [weak self] in
+            guard let self, let popover = (NSApp.delegate as? AppDelegate)?.addRepoPopover,
+                  popover.contentViewController === self else { return }
+            popover.close()
         }
+        closeWorkItem = close
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: close)
     }
     
     private func checkClipboardForRepo() {
@@ -197,8 +182,8 @@ class AddRepoViewController: NSViewController, NSTextFieldDelegate, NSWindowDele
             self.okButton.isEnabled = true
             if success {
                 self.inputField.stringValue = ""
-                self.playSuccessAnimation()
-            } else {
+                if self.closeWorkItem == nil { self.playSuccessAnimation() }
+            } else if self.closeWorkItem == nil {
                 self.playErrorAnimation()
             }
         }
@@ -215,7 +200,7 @@ class AddRepoViewController: NSViewController, NSTextFieldDelegate, NSWindowDele
         bounce.keyTimes = [0.0, 0.25, 0.5, 0.75, 1.0]
         bounce.duration = 0.4
         bounce.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        eyeImageView.layer?.add(bounce, forKey: "successBounce")
+        eyeButton.layer?.add(bounce, forKey: "successBounce")
     }
     
     // MARK: - NSTextFieldDelegate
@@ -231,12 +216,16 @@ class AddRepoViewController: NSViewController, NSTextFieldDelegate, NSWindowDele
             let shake = CAKeyframeAnimation(keyPath: "transform.translation.x")
             shake.duration = 0.4
             shake.values = [-4.0, 4.0, -3.0, 3.0, 0.0]
-            eyeImageView.layer?.add(shake, forKey: "errorShake")
+            eyeButton.layer?.add(shake, forKey: "errorShake")
         }
-        eyeImageView.contentTintColor = .systemRed
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-            self?.eyeImageView.contentTintColor = Utils.appIconColor
+        eyeButton.eyeColor = .systemRed
+        errorTintReset?.cancel()
+        let reset = DispatchWorkItem { [weak self] in
+            self?.eyeButton.eyeColor = Utils.appIconColor
+            self?.errorTintReset = nil
         }
+        errorTintReset = reset
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: reset)
     }
     
     override func cancelOperation(_ sender: Any?) {

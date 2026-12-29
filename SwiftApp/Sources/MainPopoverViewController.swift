@@ -446,12 +446,7 @@ class MainPopoverViewController: NSViewController {
                 let isLoading = info.version == nil && !isError
                 let ageInfo = Utils.getReleaseAge(dateString: info.date)
                 
-                var isNewUpdate = false
-                if !isLoading && !isError {
-                    if let currentVersion = info.version, lastSeenVersions[repoName] != currentVersion {
-                        isNewUpdate = true
-                    }
-                }
+                let isNewUpdate = info.hasUnseenVersion(lastSeenVersion: lastSeenVersions[repoName])
                 
                 let daysDiff = ageInfo.seconds.isInfinite ? Int.max : Int(ageInfo.seconds / 86400)
                 let thresholdDays = config.newIndicatorDays ?? Constants.newReleaseThresholdDays
@@ -667,6 +662,18 @@ class MainPopoverViewController: NSViewController {
         }
         highlightRow(at: index)
         return true
+    }
+
+    var unreadRepoNames: [String] {
+        tableRepos.filter(\.isNew).map(\.repoName)
+    }
+
+    func revealNextUnreadRepo(after previous: String?) -> String? {
+        let unread = unreadRepoNames
+        guard !unread.isEmpty else { return nil }
+        let nextIndex = previous.flatMap { unread.firstIndex(of: $0) }.map { ($0 + 1) % unread.count } ?? 0
+        let next = unread[nextIndex]
+        return revealRepo(named: next) ? next : nil
     }
     
     enum RepoAction {

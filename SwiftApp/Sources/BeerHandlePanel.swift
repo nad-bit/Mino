@@ -1,7 +1,7 @@
 import Cocoa
 
 /// A floating panel that draws a beer mug handle (ASA) next to the main menu popover.
-/// Purely decorative — synchronized with the Red Eye (Ojo Rojo / HasUnreadPulse).
+/// Tracks the Red Eye and can reveal the next repository with an unseen version.
 @MainActor
 class BeerHandlePanel: NSPanel {
     
@@ -9,6 +9,13 @@ class BeerHandlePanel: NSPanel {
     private(set) var isCurrentlyVisible = false
     private(set) var dockedFrame: NSRect?
     private var appearanceObserver: NSKeyValueObservation?
+    private var unreadCount = 0
+    var onRevealUnread: (() -> Void)? {
+        didSet { handleView.onPress = onRevealUnread }
+    }
+    var onOutsidePress: (() -> Void)?
+
+    override var canBecomeKey: Bool { false }
     
     init() {
         handleView = BeerHandleView()
@@ -28,7 +35,9 @@ class BeerHandlePanel: NSPanel {
         self.backgroundColor = .clear
         self.isOpaque = false
         self.hasShadow = true
-        self.ignoresMouseEvents = true // Purely decorative — no interaction
+        self.ignoresMouseEvents = true
+        self.becomesKeyOnlyIfNeeded = true
+        self.acceptsMouseMovedEvents = true
         
         self.contentView = handleView
         
@@ -45,6 +54,35 @@ class BeerHandlePanel: NSPanel {
             name: NSNotification.Name("AppleInterfaceThemeChangedNotification"),
             object: nil
         )
+    }
+
+    func updateUnreadCount(_ count: Int) {
+        unreadCount = count
+        updateInteraction()
+    }
+
+    private func updateInteraction() {
+        let isInteractive = isCurrentlyVisible && unreadCount > 0
+        ignoresMouseEvents = !isInteractive
+        handleView.unreadCount = isInteractive ? unreadCount : 0
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        // A transparent part of the window can still receive a mouse event.
+        // Treat that area as outside the popover, including the hole in the handle.
+        if !ignoresMouseEvents {
+            switch event.type {
+            case .leftMouseDown where !handleView.containsHandlePoint(handleView.convert(event.locationInWindow, from: nil)):
+                onOutsidePress?()
+                return
+            case .rightMouseDown, .otherMouseDown:
+                onOutsidePress?()
+                return
+            default:
+                break
+            }
+        }
+        super.sendEvent(event)
     }
     
     deinit {
@@ -109,6 +147,7 @@ class BeerHandlePanel: NSPanel {
     func showAnimated(relativeTo popoverWindow: NSWindow? = nil) {
         guard !isCurrentlyVisible else { return }
         isCurrentlyVisible = true
+        updateInteraction()
         
         // Match the popover's window level and effective appearance so the handle floats at the same z-order and adapts dynamically
         if let popoverWindow = popoverWindow {
@@ -161,6 +200,7 @@ class BeerHandlePanel: NSPanel {
     func hideAnimated(duration: TimeInterval? = nil) {
         guard isCurrentlyVisible else { return }
         isCurrentlyVisible = false
+        updateInteraction()
         
         let animation = Constants.beerHandleAnimation
         let animDuration = duration ?? Constants.beerHandleAnimationDuration
@@ -207,6 +247,7 @@ class BeerHandlePanel: NSPanel {
     /// Immediately hide without animation (for popover close)
     func hide() {
         isCurrentlyVisible = false
+        updateInteraction()
         self.alphaValue = 0.0
         self.orderOut(nil)
     }
@@ -223,11 +264,34 @@ class BeerHandlePanel: NSPanel {
 
 /// Custom NSView that draws the beer mug handle shape using NSVisualEffectView
 /// material to match the menu's visual appearance.
-private class BeerHandleView: NSView {
+private class BeerHandleView: NSView, NSViewToolTipOwner {
     
     private let effectView: NSVisualEffectView
     private var borderLayer: CAShapeLayer?
     private let sheenOverlay = SheenOverlayView()
+    private var shape: NSBezierPath?
+    private var pointerTracking: NSTrackingArea?
+    private var tooltipTag: NSView.ToolTipTag?
+    private var tooltipBounds: NSRect = .zero
+    private var pressStartedOnHandle = false
+    var onPress: (() -> Void)?
+    var unreadCount = 0 {
+        didSet {
+            guard unreadCount != oldValue else { return }
+            if unreadCount == 0 { pressStartedOnHandle = false }
+            setAccessibilityElement(unreadCount > 0)
+            setAccessibilityHelp(unreadTooltip)
+        }
+    }
+
+    private var unreadTooltip: String? {
+        guard unreadCount > 0 else { return nil }
+        let count = NumberFormatter.localizedString(from: NSNumber(value: unreadCount), number: .decimal)
+        return Translations.get("beerHandleUnreadCount").format(with: ["count": count])
+    }
+
+    override var needsPanelToBecomeKey: Bool { false }
+    override var mouseDownCanMoveWindow: Bool { false }
     
     override init(frame frameRect: NSRect) {
         effectView = NSVisualEffectView(frame: frameRect)
@@ -239,6 +303,9 @@ private class BeerHandleView: NSView {
         super.init(frame: frameRect)
         
         self.wantsLayer = true
+        setAccessibilityRole(.button)
+        setAccessibilityLabel(Translations.get("beerHandleNextUnread"))
+        setAccessibilityElement(false)
         addSubview(effectView)
         
         sheenOverlay.translatesAutoresizingMaskIntoConstraints = false
@@ -263,6 +330,61 @@ private class BeerHandleView: NSView {
         super.layout()
         effectView.frame = bounds
         applyShapeMask()
+        if tooltipBounds != bounds {
+            if let tooltipTag { removeToolTip(tooltipTag) }
+            tooltipBounds = bounds
+            tooltipTag = addToolTip(bounds, owner: self, userData: nil)
+        }
+    }
+
+    func containsHandlePoint(_ point: NSPoint) -> Bool {
+        layoutSubtreeIfNeeded()
+        return unreadCount > 0 && shape?.contains(point) == true
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        containsHandlePoint(convert(point, from: superview)) ? self : nil
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        pressStartedOnHandle = containsHandlePoint(convert(event.locationInWindow, from: nil))
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let startedOnHandle = pressStartedOnHandle
+        pressStartedOnHandle = false
+        if startedOnHandle && containsHandlePoint(convert(event.locationInWindow, from: nil)) {
+            _ = accessibilityPerformPress()
+        }
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard unreadCount > 0, let onPress else { return false }
+        onPress()
+        return true
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let pointerTracking { removeTrackingArea(pointerTracking) }
+        let tracking = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeAlways, .mouseMoved, .mouseEnteredAndExited],
+                                      owner: self, userInfo: nil)
+        addTrackingArea(tracking)
+        pointerTracking = tracking
+    }
+
+    override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
+    override func mouseExited(with event: NSEvent) { NSCursor.arrow.set() }
+    override func mouseMoved(with event: NSEvent) {
+        let overHandle = containsHandlePoint(convert(event.locationInWindow, from: nil))
+        (overHandle ? NSCursor.pointingHand : .arrow).set()
+    }
+
+    func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint,
+              userData data: UnsafeMutableRawPointer?) -> String {
+        containsHandlePoint(point) ? (unreadTooltip ?? "") : ""
     }
     
     /// Creates and applies a shape mask to the visual effect view,
@@ -278,6 +400,7 @@ private class BeerHandleView: NSView {
             path = rectangularHandlePath()
         }
         
+        shape = path
         let cgPath = path.cgPath
         
         // 1. Mask the visual effect view to the handle shape

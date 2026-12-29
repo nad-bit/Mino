@@ -3,7 +3,7 @@
     <img src="docs/icon.png" width="150" alt="Mino Logo">
   </p>
   <h1 align="center">Mino</h1>
-  <p align="center"><em>Minuto Cero &middot; Minimalismo &middot; Minino</em></p>
+  <p align="center"><em>Minuto Cero &middot; Minimalismo</em></p>
   <p>A lightweight, native macOS menu bar app to track GitHub releases with Homebrew integration.</p>
   
   [![macOS](https://img.shields.io/badge/macOS-12.0+-000000?style=flat&logo=apple&logoColor=white)](https://apple.com/macos)
@@ -15,7 +15,6 @@
 
 <img width="1920" height="1080" alt="Mino" src="https://github.com/user-attachments/assets/fbd8cbf4-3079-47e0-acab-d3deb7e80aaf" />
 
-
 ## Features
 
 - **👀 Menu Bar Integration**: Unobtrusive status bar icon with inline repository information
@@ -25,7 +24,7 @@
 - **🔄 Targeted Single-Repo Refresh**: Press `CMD + R` on any selected repository to immediately refresh all its metadata (releases, GitHub topics, description, and newly published Homebrew casks) as if freshly added
 - **🧩 Integrated Search**: A sleek, centered search field with an intelligent Tag Cloud. Filter your repositories by language, topic, or status instantly using the auto-generated suggestion cloud.
 - **🧠 Quick Add**: Copy a GitHub repository URL, open the menu, and the header intelligently transforms into a "Quick Add" action with dynamic iconography. Bypass modal windows completely!
-- **📏 Dynamic Typography**: Choose your preferred text size (11pt to 21pt). The entire menu UI, from repository names to release notes and segmented controls, scales proportionally to ensure perfect legibility for every user.
+- **📏 Text Size & Zoom**: Choose a base text size from 11 to 21 pt for the repository list and Release Notes. Zoom adjusts the interface to the available screen space.
 - **⏱ Tooltip Tracker**: The refresh countdown is hidden for a cleaner look — simply hover over the refresh icon to see the time remaining and last refresh timestamp, or hover over the footer for casks count.
 - **🎯 Multi-Hunt Window**: The floating "Add Repositories..." window acts as a persistent tracking hub. Keep it open while you browse Safari, and simply hit `CMD+C` on sequential GitHub URLs. Mino automatically sniffs your clipboard and queues them up for rapid batch-ingestion without ever losing focus.
 - **📂 Quick Reveal**: After installing a Cask, the app reveals the application in Finder
@@ -70,6 +69,8 @@ open build/Mino.app
 ```
 
 > **Note**: No Xcode project needed. The `build.sh` script compiles all Swift sources directly with `swiftc` into a Universal binary (Apple Silicon & Intel). Run `./build.sh --test` to execute the automated verification test suite.
+
+The audit tests use a temporary configuration and check authenticated rate limits with a fictitious token in memory, so the test runner can start without a Keychain prompt.
 
 > **Important**: If macOS blocks the compiled application from running (saying it's damaged or cannot be verified), remove the quarantine attribute by running:
 > ```bash
@@ -128,8 +129,16 @@ Repos with a recent release show a **●** freshness indicator (green / orange /
 
 Right-click any row to toggle a **★** favorite mark.
 
+Press `CMD + J` or click the beer mug handle (ASA) to cycle through repositories with unread updates in menu order. Mino clears the search if it hides any pending repositories. Hover over the handle to see how many are unread.
+
+When both a repository name and its version are truncated, hover over either label to see the full name and version together.
+
 ### Filtering
 Simply start typing in the **Integrated Search** field at the top of the menu to filter your repository list in real-time. It features an intelligent **Tag Cloud** that suggests languages and topics from your collection for instant filtering without typing.
+
+### Release Notes
+
+Release Notes opens next to the repository row when there is room. On narrow screens, the popover can shrink into a column or open above or below the menu. Notes wrap to the available width at your selected text size. Hover over a truncated title to see the full repository name.
 
 ### Preferences
 
@@ -146,6 +155,12 @@ Accessible via the **Preferences** menu item:
 | **Refresh Interval** | Slider: 1-24 hours between auto-checks |
 | **Global Hotkey** | Set global hotkey to open/close the menu |
 | **Start at Login** | Toggle macOS LaunchAgent |
+
+Preferences follows the menu zoom. Labels, icons, and controls grow while margins and card spacing stay fixed. Scroll the panel if the screen is too short to show all the settings.
+
+### About Mino
+
+Right-click the status bar icon or press `CMD + M` with the menu open. The tentacles around About Mino stay still when Reduce Motion is enabled.
 
 ### System Permissions
 
@@ -199,18 +214,19 @@ Use these shortcuts while the main menu is open:
 | `CMD + N` | Open new "Multi-Hunt" batch addition window |
 | `CMD + O` | Open selected repo on GitHub |
 | `CMD + ,` | Open Preferences |
+| `CMD + G` | Toggle liquid-crystal reflection sheen effect |
+| `CMD + H` | Toggle the beer mug handle (ASA) |
 | `CMD + V` | Quick Add repository detected on clipboard |
 | `CMD + F` | Focus Search field |
 | `CMD + R` | Refresh metadata and version for selected repo (or full refresh if none selected) |
 | `CMD + C` | Copy GitHub URL of selected repo to clipboard |
 | `CMD + S` | Mark or unmark selected repo as Starred (Favorite) |
 | `CMD + B` | Install or update the focused repo via Homebrew |
-| `CMD + H` | Toggle decorative beer mug handle (ASA) silhouette |
-| `CMD + G` | Toggle liquid-crystal reflection sheen effect |
 | `CMD + L` | Scroll to and select the last added repository |
-| `CMD + 0` | Reset menu and notes scale to 1.0x (100% / base size) |
-| `CMD + 1..9` | Scale menu and notes from 1.05x (105%) to 1.45x (145%) in +5% steps |
-| `CMD +` / `CMD -` | Step scale up (+5%) or down (-5%) with screen-safe proportion locking |
+| `CMD + J` | Jump to the next repository with unread updates |
+| `CMD + 0` | Reset interface zoom to 100% |
+| `CMD + 1..9` | Select 105% through 145% in 5-point steps. If the screen caps zoom below 145%, the nine shortcuts share the available range. |
+| `CMD +` / `CMD -` | Move to the next or previous zoom level using the steps available on the current screen. |
 | `CMD + Z` | Undo last repository deletion |
 | `CMD + Q` | Quit Mino |
 | `CMD + ⌫` | Delete the selected repo |
@@ -243,10 +259,12 @@ SwiftApp/
 │   └── AuditValidationTests.swift   # Automated security, parsing, and recovery test suite
 └── Sources/
     ├── main.swift                   # Application entry point
-    ├── AboutViewController.swift    # About Mino visual credits panel
+    ├── AboutEyeButton.swift         # About Mino’s eye icon
+    ├── AboutTentaclePanel.swift     # Tentacles around the About popover
+    ├── AboutViewController.swift    # About Mino panel
     ├── AddRepoViewController.swift  # Multi-Hunt batch ingestion window
     ├── AppDelegate.swift            # App lifecycle, popover orchestration, and global shortcuts
-    ├── BeerHandlePanel.swift        # Aesthetic popover handle attachment
+    ├── BeerHandlePanel.swift        # ASA rendering and unread-update controls
     ├── ConfigManager.swift          # Atomic JSON persistence and fail-safe backup recovery
     ├── Constants.swift              # Performance thresholds, timings, and layout metrics
     ├── FelineEyeIcon.swift          # Dynamic cat eye status bar icon rendering

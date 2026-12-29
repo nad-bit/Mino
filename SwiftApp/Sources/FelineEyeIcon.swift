@@ -20,18 +20,7 @@ enum FelineEyeIcon {
             ctx.scaleBy(x: scaleX, y: scaleY)
             
             // 1. Cat Eye Contour (Variant 2: Feline Tilt with subtle 1.6pt upward lift)
-            let eyePath = NSBezierPath()
-            let left = CGPoint(x: 1.5, y: 7.2)
-            let right = CGPoint(x: 16.5, y: 8.8)
-            
-            eyePath.move(to: left)
-            eyePath.curve(to: right,
-                          controlPoint1: CGPoint(x: 6.0, y: 14.8),
-                          controlPoint2: CGPoint(x: 12.5, y: 14.8))
-            eyePath.curve(to: left,
-                          controlPoint1: CGPoint(x: 12.0, y: 2.2),
-                          controlPoint2: CGPoint(x: 6.0, y: 1.2))
-            eyePath.close()
+            let eyePath = contourPath()
             
             eyePath.lineWidth = 1.35
             eyePath.lineCapStyle = .round
@@ -42,7 +31,7 @@ enum FelineEyeIcon {
             
             // 2. Feline Slit Pupil (Vertical ahusada / elliptical spindle)
             // Generous width for striking feline look: 2.6pt idle, 4.8pt active red
-            let pupilPath = createPupilPath(hasUpdates: hasUpdates)
+            let pupilPath = Self.pupilPath(width: hasUpdates ? 4.8 : 2.6, height: 7)
             if hasUpdates {
                 NSColor.systemRed.setFill()
             } else {
@@ -70,18 +59,7 @@ enum FelineEyeIcon {
             let scaleY = bounds.height / 16.0
             ctx.scaleBy(x: scaleX, y: scaleY)
             
-            let eyePath = NSBezierPath()
-            let left = CGPoint(x: 1.5, y: 7.2)
-            let right = CGPoint(x: 16.5, y: 8.8)
-            
-            eyePath.move(to: left)
-            eyePath.curve(to: right,
-                          controlPoint1: CGPoint(x: 6.0, y: 14.8),
-                          controlPoint2: CGPoint(x: 12.5, y: 14.8))
-            eyePath.curve(to: left,
-                          controlPoint1: CGPoint(x: 12.0, y: 2.2),
-                          controlPoint2: CGPoint(x: 6.0, y: 1.2))
-            eyePath.close()
+            let eyePath = contourPath()
             
             eyePath.lineWidth = 1.35
             eyePath.lineCapStyle = .round
@@ -91,7 +69,7 @@ enum FelineEyeIcon {
             eyePath.stroke()
             
             // Pupil
-            let pupilPath = createPupilPath(hasUpdates: false)
+            let pupilPath = Self.pupilPath(width: 2.6, height: 7)
             NSColor.labelColor.withAlphaComponent(0.85).setFill()
             pupilPath.fill()
             
@@ -111,23 +89,59 @@ enum FelineEyeIcon {
         return img
     }
     
-    private static func createPupilPath(hasUpdates: Bool) -> NSBezierPath {
+    static func contourPath() -> NSBezierPath {
         let path = NSBezierPath()
-        let center = CGPoint(x: 9.0, y: 8.18)
-        // Widened pupils: 2.6pt idle, 4.8pt active red
-        let pWidth: CGFloat = hasUpdates ? 4.8 : 2.6
-        let pHeight: CGFloat = 7.0
-        let top = CGPoint(x: center.x, y: center.y + pHeight / 2.0)
-        let bottom = CGPoint(x: center.x, y: center.y - pHeight / 2.0)
-        let halfW = pWidth / 2.0
+        let left = CGPoint(x: 1.5, y: 7.2)
+        let right = CGPoint(x: 16.5, y: 8.8)
+        path.move(to: left)
+        path.curve(to: right,
+                   controlPoint1: CGPoint(x: 6.0, y: 14.8),
+                   controlPoint2: CGPoint(x: 12.5, y: 14.8))
+        path.curve(to: left,
+                   controlPoint1: CGPoint(x: 12.0, y: 2.2),
+                   controlPoint2: CGPoint(x: 6.0, y: 1.2))
+        path.close()
+        return path
+    }
+
+    static func pupilOffset(toward point: CGPoint, in bounds: CGRect, flipped: Bool) -> CGPoint {
+        let dx = point.x - bounds.midX
+        let dy = flipped ? bounds.midY - point.y : point.y - bounds.midY
+        let distance = max(hypot(dx, dy), bounds.width * 0.16, 1)
+        return CGPoint(x: 2.05 * dx / distance, y: 0.65 * dy / distance)
+    }
+
+    static func drawSolid(center: CGPoint, scale: CGFloat, flipped: Bool, color: NSColor,
+                          pupilOffset: CGPoint = .zero, openness: CGFloat = 1) {
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.translateBy(x: center.x, y: center.y)
+        context.scaleBy(x: scale, y: (flipped ? -scale : scale) * openness)
+        context.translateBy(x: -9, y: -8)
+
+        let eye = contourPath()
+        eye.addClip()
+        eye.append(pupilPath(center: CGPoint(x: 9 + pupilOffset.x, y: 8.18 + pupilOffset.y),
+                             width: 3.2, height: 9.2 - abs(pupilOffset.x) * 0.45))
+        eye.windingRule = .evenOdd
+        color.setFill()
+        eye.fill()
+    }
+
+    static func pupilPath(center: CGPoint = CGPoint(x: 9, y: 8.18), width: CGFloat, height: CGFloat) -> NSBezierPath {
+        let path = NSBezierPath()
+        let top = CGPoint(x: center.x, y: center.y + height / 2)
+        let bottom = CGPoint(x: center.x, y: center.y - height / 2)
+        let halfWidth = width / 2
         
         path.move(to: top)
         path.curve(to: bottom,
-                   controlPoint1: CGPoint(x: center.x + halfW * 1.3, y: center.y + pHeight * 0.15),
-                   controlPoint2: CGPoint(x: center.x + halfW * 1.3, y: center.y - pHeight * 0.15))
+                   controlPoint1: CGPoint(x: center.x + halfWidth * 1.3, y: center.y + height * 0.15),
+                   controlPoint2: CGPoint(x: center.x + halfWidth * 1.3, y: center.y - height * 0.15))
         path.curve(to: top,
-                   controlPoint1: CGPoint(x: center.x - halfW * 1.3, y: center.y - pHeight * 0.15),
-                   controlPoint2: CGPoint(x: center.x - halfW * 1.3, y: center.y + pHeight * 0.15))
+                   controlPoint1: CGPoint(x: center.x - halfWidth * 1.3, y: center.y - height * 0.15),
+                   controlPoint2: CGPoint(x: center.x - halfWidth * 1.3, y: center.y + height * 0.15))
         path.close()
         return path
     }

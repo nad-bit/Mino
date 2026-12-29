@@ -92,7 +92,7 @@ Because release notes on GitHub are authored by third parties and rendered in ri
 
 ## Automated Verification & Regression Testing
 
-Every commit and build of Mino runs a comprehensive suite of **27 automated verification test groups** (`AuditValidationTests.swift`) compiling against production sources. These tests validate:
+The standard build and `./build.sh --test` run **27 automated verification test groups** (`AuditValidationTests.swift`) against production sources. The audit runner uses a temporary configuration and a fictitious in-memory token for authenticated rate-limit checks, separate from the user's macOS Keychain. These tests validate:
 
 1. Host whitelist enforcement and regex evasion resistance.
 2. Canonical target sanitization across valid/invalid inputs.

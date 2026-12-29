@@ -23,6 +23,11 @@ struct RepoInfo: Codable, Equatable {
         body?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
     }
 
+    func hasUnseenVersion(lastSeenVersion: String?) -> Bool {
+        guard let version, error?.isEmpty != false else { return false }
+        return version != lastSeenVersion
+    }
+
     enum CodingKeys: String, CodingKey {
         case name, version, date, body, error, assets, errorCode
     }

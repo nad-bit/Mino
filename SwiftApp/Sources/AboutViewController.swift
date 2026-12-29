@@ -1,6 +1,8 @@
 import Cocoa
 
 class AboutViewController: NSViewController {
+    private let iconView = AboutEyeButton(frame: .zero)
+    var onEyeGreeting: (() -> Void)?
     
     class AboutView: NSView {
         override var acceptsFirstResponder: Bool { true }
@@ -67,9 +69,7 @@ class AboutViewController: NSViewController {
         identityStack.spacing = 16
         identityStack.alignment = .centerX
         
-        let appIconImage = NSImage(named: NSImage.applicationIconName) ?? NSImage(systemSymbolName: "macwindow", accessibilityDescription: nil)
-        let iconView = NSImageView(image: appIconImage!)
-        iconView.imageScaling = .scaleProportionallyUpOrDown
+        iconView.onGreeting = { [weak self] in self?.onEyeGreeting?() }
         iconView.translatesAutoresizingMaskIntoConstraints = false
         iconView.widthAnchor.constraint(equalToConstant: 100).isActive = true
         iconView.heightAnchor.constraint(equalToConstant: 100).isActive = true
@@ -110,6 +110,11 @@ class AboutViewController: NSViewController {
     override func viewDidAppear() {
         super.viewDidAppear()
         self.view.window?.makeFirstResponder(self.view)
+    }
+
+    override func viewWillDisappear() {
+        super.viewWillDisappear()
+        iconView.stopReaction()
     }
     
     @objc private func openGitHub() {

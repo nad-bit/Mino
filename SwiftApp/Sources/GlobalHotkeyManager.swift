@@ -87,6 +87,8 @@ class GlobalHotkeyManager {
 // MARK: - ShortcutRecorderButton
 class ShortcutRecorderButton: NSButton {
     static let recordingTimeout: TimeInterval = 7.0
+    var presentationScale: CGFloat = 1
+    var presentationControlSize: NSControl.ControlSize = .small
     
     private(set) var isRecording = false
     private var keyMonitor: Any?
@@ -203,13 +205,13 @@ class ShortcutRecorderButton: NSButton {
         }
         
         let attrTitle = NSAttributedString(string: titleText, attributes: [
-            .font: NSFont.systemFont(ofSize: 10, weight: .bold),
+            .font: NSFont.systemFont(ofSize: 10 * presentationScale, weight: .bold),
             .foregroundColor: titleColor
         ])
         
         self.attributedTitle = attrTitle
         self.bezelStyle = .rounded
-        self.controlSize = .small
+        self.controlSize = presentationControlSize
         
         // Highlight background when recording
         if isRecording {

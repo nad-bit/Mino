@@ -37,8 +37,8 @@ enum Constants {
     static var menuScale: CGFloat { CGFloat(effectiveScale) }
     
     /// Absolute bounds for menu scaling.
-    /// Discrete shortcuts CMD+1..CMD+9 map to 105%..145%, while zoom shortcuts (CMD+/CMD-)
-    /// and large-screen display profiles allow dynamic scaling up to menuScaleMax (190%).
+    /// Numbered shortcuts spread across the available range on screens with a maximum below 145%.
+    /// On larger displays the numbered shortcuts use 5% steps and CMD+/CMD- can reach 190%.
     static let menuScaleMin: Double = 1.0
     static let menuScaleMax: Double = 1.9
     static var menuHeaderFooterHeight: CGFloat { 54.0 * menuScale }

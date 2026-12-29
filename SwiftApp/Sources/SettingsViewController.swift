@@ -37,6 +37,10 @@ class SettingsView: NSView {
     }
 }
 
+private final class SettingsFormView: NSView {
+    override var isFlipped: Bool { true }
+}
+
 private let menuPreferenceSegmentWidth: CGFloat = 38
 
 final class TextSizePickerView: NSSegmentedControl {
@@ -67,19 +71,11 @@ final class TextSizePickerView: NSSegmentedControl {
         keyboardHighlightLayer.isHidden = true
         layer?.addSublayer(keyboardHighlightLayer)
 
-        let smallImage = NSImage(systemSymbolName: "textformat", accessibilityDescription: Translations.get("textSizeSmall"))
-        let largeImage = NSImage(systemSymbolName: "textformat", accessibilityDescription: Translations.get("textSizeLarge"))
-        setImage(smallImage?.withSymbolConfiguration(.init(pointSize: 10, weight: .medium)), forSegment: 0)
-        setImage(largeImage?.withSymbolConfiguration(.init(pointSize: 15, weight: .medium)), forSegment: 2)
+        updatePresentation(scale: 1, controlSize: .regular)
         setEnabled(false, forSegment: 1)
-
-        for segment in 0..<segmentCount {
-            setWidth(menuPreferenceSegmentWidth, forSegment: segment)
-        }
 
         // A separate read-only label keeps the value readable on the inactive middle segment.
         valueLabel.alignment = .center
-        valueLabel.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
         valueLabel.textColor = .labelColor
         valueLabel.setAccessibilityLabel(Translations.get("textSizeLabel"))
         valueLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -91,6 +87,18 @@ final class TextSizePickerView: NSSegmentedControl {
 
         target = self
         action = #selector(segmentPressed)
+    }
+
+    func updatePresentation(scale: CGFloat, controlSize: NSControl.ControlSize) {
+        self.controlSize = controlSize
+        let smallImage = NSImage(systemSymbolName: "textformat", accessibilityDescription: Translations.get("textSizeSmall"))
+        let largeImage = NSImage(systemSymbolName: "textformat", accessibilityDescription: Translations.get("textSizeLarge"))
+        setImage(smallImage?.withSymbolConfiguration(.init(pointSize: 10 * scale, weight: .medium)), forSegment: 0)
+        setImage(largeImage?.withSymbolConfiguration(.init(pointSize: 15 * scale, weight: .medium)), forSegment: 2)
+        for segment in 0..<segmentCount {
+            setWidth(menuPreferenceSegmentWidth * scale, forSegment: segment)
+        }
+        valueLabel.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize * scale, weight: .semibold)
     }
 
     @objc private func segmentPressed() {
@@ -151,6 +159,9 @@ final class TextSizePickerView: NSSegmentedControl {
 
 @MainActor
 class SettingsViewController: NSViewController, NSTextFieldDelegate, OAuthWindowDelegate {
+    private static let formMargin: CGFloat = 16
+    private static let cardInset: CGFloat = 14
+    private static let baseCardWidth: CGFloat = 440
     
     let tokenStatusLabel = NSTextField(labelWithString: "")
     private let tokenBadge = RateLimitBadge()
@@ -188,6 +199,13 @@ class SettingsViewController: NSViewController, NSTextFieldDelegate, OAuthWindow
     
     // Liquid-crystal reflection overlay
     private let sheenOverlay = SheenOverlayView()
+    private let settingsForm = SettingsFormView()
+    private let formScrollView = NSScrollView()
+    private var cardWidths: [NSLayoutConstraint] = []
+    private var badgeLabels: [NSTextField] = []
+    private var sliderWidth: NSLayoutConstraint?
+    private var presentationScale: CGFloat = 1
+    private var availableScreenSize: NSSize?
 
     override func loadView() {
         let view = SettingsView(frame: NSRect(x: 0, y: 0, width: 480, height: 100))
@@ -198,6 +216,12 @@ class SettingsViewController: NSViewController, NSTextFieldDelegate, OAuthWindow
         }
         self.view = view
         
+        formScrollView.frame = view.bounds
+        formScrollView.autoresizingMask = [.width, .height]
+        formScrollView.drawsBackground = false
+        formScrollView.autohidesScrollers = true
+        formScrollView.documentView = settingsForm
+        view.addSubview(formScrollView)
         setupUI()
 
         // Keep the reflection behind Preferences controls and cards so it sweeps the background only.
@@ -459,14 +483,15 @@ class SettingsViewController: NSViewController, NSTextFieldDelegate, OAuthWindow
     }
     
     private func setupUI() {
-        let contentView = self.view
+        let contentView = settingsForm
         
         let stackView = NSStackView()
         stackView.orientation = .vertical
         stackView.alignment = .centerX
         stackView.spacing = 12
         stackView.detachesHiddenViews = true
-        stackView.edgeInsets = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
+        let margin = Self.formMargin
+        stackView.edgeInsets = NSEdgeInsets(top: margin, left: margin, bottom: margin, right: margin)
         stackView.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(stackView)
         
@@ -485,7 +510,7 @@ class SettingsViewController: NSViewController, NSTextFieldDelegate, OAuthWindow
         formStack.detachesHiddenViews = true
         formStack.translatesAutoresizingMaskIntoConstraints = false
         stackView.addArrangedSubview(formStack)
-        formStack.widthAnchor.constraint(equalTo: stackView.widthAnchor, constant: -32).isActive = true
+        formStack.widthAnchor.constraint(equalTo: stackView.widthAnchor, constant: -2 * margin).isActive = true
         
         // --- 1. Token Section ---
         let tokenStack = createInnerStack()
@@ -528,7 +553,6 @@ class SettingsViewController: NSViewController, NSTextFieldDelegate, OAuthWindow
         menuStack.spacing = 12 // Consistent spacing
         
         let layoutLabel = NSTextField(labelWithString: Translations.get("layoutLabel"))
-        layoutLabel.font = .systemFont(ofSize: 13, weight: .medium)
         layoutSegment.segmentCount = 3
         layoutSegment.setImage(NSImage(systemSymbolName: "list.bullet", accessibilityDescription: "Columns"), forSegment: 0)
         layoutSegment.setImage(NSImage(systemSymbolName: "square.grid.2x2", accessibilityDescription: "Cards"), forSegment: 1)
@@ -541,7 +565,6 @@ class SettingsViewController: NSViewController, NSTextFieldDelegate, OAuthWindow
         
         // Text Size Picker Row
         let textSizeRowLabel = NSTextField(labelWithString: Translations.get("textSizeLabel"))
-        textSizeRowLabel.font = .systemFont(ofSize: 13, weight: .medium)
         textSizePicker.onDecrease = { [weak self] in
             self?.changeTextSize(delta: -1)
         }
@@ -552,7 +575,6 @@ class SettingsViewController: NSViewController, NSTextFieldDelegate, OAuthWindow
         
         // Sorting Row
         let sortLabel = NSTextField(labelWithString: Translations.get("sortLabel"))
-        sortLabel.font = .systemFont(ofSize: 13, weight: .medium)
         sortSegment.segmentCount = 2
         sortSegment.setImage(NSImage(systemSymbolName: "textformat.abc", accessibilityDescription: Translations.get("sortNameOnly")), forSegment: 0)
         sortSegment.setImage(NSImage(systemSymbolName: "clock", accessibilityDescription: Translations.get("sortDateOnly")), forSegment: 1)
@@ -596,7 +618,9 @@ class SettingsViewController: NSViewController, NSTextFieldDelegate, OAuthWindow
         intervalSlider.target = self
         intervalSlider.action = #selector(intervalChanged(_:))
         intervalSlider.translatesAutoresizingMaskIntoConstraints = false
-        intervalSlider.widthAnchor.constraint(equalToConstant: 114).isActive = true
+        let sliderWidth = intervalSlider.widthAnchor.constraint(equalToConstant: 3 * menuPreferenceSegmentWidth)
+        sliderWidth.isActive = true
+        self.sliderWidth = sliderWidth
         
         addSettingsRow(to: intervalStack, label: intervalLabel, controls: [intervalSlider])
         
@@ -605,7 +629,6 @@ class SettingsViewController: NSViewController, NSTextFieldDelegate, OAuthWindow
         // --- 3.5. Shortcut Section ---
         let shortcutStack = createInnerStack()
         let shortcutLabel = NSTextField(labelWithString: Translations.get("shortcutLabel"))
-        shortcutLabel.font = .systemFont(ofSize: 13, weight: .medium)
         
         shortcutBtn.onShortcutChanged = { keyCode, modifiers in
             GlobalHotkeyManager.shared.register(keyCode: keyCode, modifiers: modifiers)
@@ -623,24 +646,86 @@ class SettingsViewController: NSViewController, NSTextFieldDelegate, OAuthWindow
         formStack.addArrangedSubview(createGroupBox(for: startupStack))
     }
     
+    func updateLayoutForScaleChange(availableSize: NSSize?) {
+        availableScreenSize = availableSize
+        _ = view
+        updatePreferredContentSize()
+    }
+
     func updatePreferredContentSize() {
-        self.view.invalidateIntrinsicContentSize()
-        self.view.layoutSubtreeIfNeeded()
-        
-        let targetSize = self.view.fittingSize
-        self.preferredContentSize = targetSize
-        
-        // Notify popover if it's shown and force its window to update
-        if let popover = (NSApp.delegate as? AppDelegate)?.settingsPopover {
-            popover.contentSize = targetSize
-            // Some versions of macOS need an extra kick to resize the popover's window
-            if let window = popover.contentViewController?.view.window {
-                var frame = window.frame
-                frame.size = popover.contentSize
-                // We don't set the frame directly to avoid fighting with popover positioning,
-                // but setting preferredContentSize again can help.
-            }
+        let outerPadding = 2 * Self.formMargin
+        let cardPadding = 2 * Self.cardInset
+        let baseContentWidth = Self.baseCardWidth - cardPadding
+        let widthLimit = availableScreenSize?.width ?? .infinity
+        let scale = max(1, min(Constants.menuScale, (widthLimit - outerPadding - cardPadding) / baseContentWidth))
+        if scale != presentationScale { applyControlScale(scale) }
+
+        let width = min(widthLimit, ceil(baseContentWidth * scale + cardPadding + outerPadding))
+        // A legacy scrollbar occupies document space. Re-measure once it becomes necessary.
+        let heightLimit = availableScreenSize?.height ?? .infinity
+        var documentWidth = width
+        cardWidths.forEach { $0.constant = max(1, documentWidth - outerPadding) }
+        var height = ceil(settingsForm.fittingSize.height)
+        formScrollView.hasVerticalScroller = height > heightLimit
+        if formScrollView.hasVerticalScroller && formScrollView.scrollerStyle == .legacy {
+            documentWidth -= NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
+            cardWidths.forEach { $0.constant = max(1, documentWidth - outerPadding) }
+            height = ceil(settingsForm.fittingSize.height)
         }
+        settingsForm.setFrameSize(NSSize(width: documentWidth, height: height))
+        settingsForm.layoutSubtreeIfNeeded()
+        let targetSize = NSSize(width: width, height: min(height, heightLimit))
+        preferredContentSize = targetSize
+        if let popover = (NSApp.delegate as? AppDelegate)?.settingsPopover,
+           popover.contentViewController === self, popover.contentSize != targetSize {
+            popover.contentSize = targetSize
+        }
+    }
+
+    private func applyControlScale(_ scale: CGFloat) {
+        presentationScale = scale
+        let font = NSFont.systemFont(ofSize: 10 * scale, weight: .bold)
+        badgeLabels.forEach { $0.font = font }
+        tokenStatusLabel.font = font
+        for button in [tokenConnectBtn, tokenDeleteBtn] {
+            let title = NSMutableAttributedString(attributedString: button.attributedTitle)
+            title.addAttribute(.font, value: font, range: NSRange(location: 0, length: title.length))
+            button.attributedTitle = title
+            button.controlSize = badgeControlSize
+        }
+
+        shortcutBtn.presentationScale = scale
+        shortcutBtn.presentationControlSize = badgeControlSize
+        shortcutBtn.updateDisplay()
+        newIndicatorStepper.controlSize = badgeControlSize
+
+        let nativeSize: NSControl.ControlSize = scale >= 1.3 ? .large : .regular
+        for control in [layoutSegment, sortSegment] {
+            control.controlSize = nativeSize
+        }
+        for (index, symbol) in ["list.bullet", "square.grid.2x2", "tag"].enumerated() {
+            let label = layoutSegment.image(forSegment: index)?.accessibilityDescription
+            layoutSegment.setImage(scaledSymbol(symbol, label: label, scale: scale), forSegment: index)
+            layoutSegment.setWidth(menuPreferenceSegmentWidth * scale, forSegment: index)
+        }
+        sortSegment.setImage(scaledSymbol("textformat.abc", label: Translations.get("sortNameOnly"), scale: scale), forSegment: 0)
+        sortSegment.setImage(scaledSymbol("clock", label: Translations.get("sortDateOnly"), scale: scale), forSegment: 1)
+        textSizePicker.updatePresentation(scale: scale, controlSize: nativeSize)
+        intervalSlider.controlSize = nativeSize
+        sliderWidth?.constant = 3 * menuPreferenceSegmentWidth * scale
+        loginSwitch.controlSize = nativeSize
+        ownerCheckbox.controlSize = nativeSize
+    }
+
+    private var badgeControlSize: NSControl.ControlSize {
+        if presentationScale >= 1.5 { return .large }
+        return presentationScale >= 1.2 ? .regular : .small
+    }
+
+    private func scaledSymbol(_ name: String, label: String?, scale: CGFloat) -> NSImage? {
+        let image = NSImage(systemSymbolName: name, accessibilityDescription: label)
+        guard scale != 1 else { return image }
+        return image?.withSymbolConfiguration(.init(pointSize: 13 * scale, weight: .regular))
     }
     
     private func updateTokenBadgeStyle(hasToken: Bool) {
@@ -690,6 +775,7 @@ class SettingsViewController: NSViewController, NSTextFieldDelegate, OAuthWindow
         loginSwitch.state = isLoginItem() ? .on : .off
         
         // Load Shortcut
+        shortcutBtn.presentationControlSize = badgeControlSize
         shortcutBtn.updateDisplay()
         
         // Load Owner
@@ -929,6 +1015,7 @@ class SettingsViewController: NSViewController, NSTextFieldDelegate, OAuthWindow
     
     
     private func createBadgeLabel(for textField: NSTextField) -> NSView {
+        badgeLabels.append(textField)
         textField.font = .systemFont(ofSize: 10, weight: .bold)
         textField.stringValue = textField.stringValue.uppercased()
         textField.textColor = .secondaryLabelColor
@@ -992,12 +1079,12 @@ class SettingsViewController: NSViewController, NSTextFieldDelegate, OAuthWindow
     private func styleButtonAsBadge(_ button: NSButton, titleKey: String, color: NSColor? = nil) {
         let title = Translations.get(titleKey).uppercased()
         let attrTitle = NSAttributedString(string: title, attributes: [
-            .font: NSFont.systemFont(ofSize: 10, weight: .bold),
+            .font: NSFont.systemFont(ofSize: 10 * presentationScale, weight: .bold),
             .foregroundColor: color ?? NSColor.controlTextColor
         ])
         button.attributedTitle = attrTitle
         button.bezelStyle = .rounded
-        button.controlSize = .small
+        button.controlSize = badgeControlSize
     }
     
     private func createGroupBox(for innerStack: NSStackView) -> NSBox {
@@ -1015,12 +1102,14 @@ class SettingsViewController: NSViewController, NSTextFieldDelegate, OAuthWindow
         innerStack.translatesAutoresizingMaskIntoConstraints = false
         cv.addSubview(innerStack)
         
+        let width = box.widthAnchor.constraint(equalToConstant: Self.baseCardWidth)
+        cardWidths.append(width)
         NSLayoutConstraint.activate([
             innerStack.topAnchor.constraint(equalTo: cv.topAnchor, constant: 10),
             innerStack.bottomAnchor.constraint(equalTo: cv.bottomAnchor, constant: -10),
-            innerStack.leadingAnchor.constraint(equalTo: cv.leadingAnchor, constant: 14),
-            innerStack.trailingAnchor.constraint(equalTo: cv.trailingAnchor, constant: -14),
-            box.widthAnchor.constraint(equalToConstant: 440)
+            innerStack.leadingAnchor.constraint(equalTo: cv.leadingAnchor, constant: Self.cardInset),
+            innerStack.trailingAnchor.constraint(equalTo: cv.trailingAnchor, constant: -Self.cardInset),
+            width
         ])
         
         return box

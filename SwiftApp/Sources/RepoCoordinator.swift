@@ -154,14 +154,13 @@ class RepoCoordinator {
         guard let popover = delegate.releaseNotesPopover,
               let vc = popover.contentViewController as? ReleaseNotesViewController else { return }
         
-        // Forzar la carga de la vista antes de acceder a los outlets
+        let placement = delegate.prepareReleaseNotes(vc, relativeTo: view)
         _ = vc.view
         
         // Show notes popover
         vc.loadNotes(for: info, isLoadingBody: !info.hasNotes && info.error == nil)
         popover.contentSize = vc.preferredContentSize
-        let edge: NSRectEdge = (view == delegate.statusItem?.button) ? .minY : .minX
-        popover.show(relativeTo: view.bounds, of: view, preferredEdge: edge)
+        popover.show(relativeTo: placement.view.bounds, of: placement.view, preferredEdge: placement.edge)
         popover.contentViewController?.view.window?.acceptsMouseMovedEvents = true
         popover.contentViewController?.view.window?.makeKey()
         
@@ -328,8 +327,9 @@ class RepoCoordinator {
                 popover.show(relativeTo: btn.bounds, of: btn, preferredEdge: .minY)
                 // Focus slightly delayed for NSPopover reliability
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                    vc.resetAndPrepare()
+                    guard popover.isShown else { return }
                     popover.contentViewController?.view.window?.makeKeyAndOrderFront(nil)
+                    vc.focusInput()
                 }
             }
         }

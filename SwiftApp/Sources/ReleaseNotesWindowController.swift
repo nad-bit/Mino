@@ -215,6 +215,7 @@ class ReleaseNotesViewController: NSViewController, NSTextViewDelegate {
     private var repoReleasesURL: URL?
     private var activeDownloadTasks: [String: Task<Void, Never>] = [:]
     private var viewWidthConstraint: NSLayoutConstraint?
+    private var assetsMinimumWidth: NSLayoutConstraint?
     private var savedScrollOrigin: NSPoint?
     private var savedAssetsScrollOrigin: NSPoint?
     
@@ -312,7 +313,9 @@ class ReleaseNotesViewController: NSViewController, NSTextViewDelegate {
         titleLabel = NSTextField(labelWithString: "")
         titleLabel.font = .systemFont(ofSize: 21, weight: .bold)
         titleLabel.alignment = .center
+        titleLabel.maximumNumberOfLines = 1
         titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         headerStack.addArrangedSubview(titleLabel)
         titleLabel.widthAnchor.constraint(equalTo: headerStack.widthAnchor).isActive = true
@@ -412,7 +415,11 @@ class ReleaseNotesViewController: NSViewController, NSTextViewDelegate {
         
         mainStack.addArrangedSubview(assetsScrollView)
         assetsScrollView.widthAnchor.constraint(equalTo: mainStack.widthAnchor).isActive = true
-        assetsContainerView.widthAnchor.constraint(equalTo: assetsScrollView.contentView.widthAnchor).isActive = true
+        let assetsWidth = assetsContainerView.widthAnchor.constraint(equalTo: assetsScrollView.contentView.widthAnchor)
+        assetsWidth.priority = .defaultHigh
+        let assetsMinimumWidth = assetsContainerView.widthAnchor.constraint(greaterThanOrEqualToConstant: 0)
+        self.assetsMinimumWidth = assetsMinimumWidth
+        NSLayoutConstraint.activate([assetsWidth, assetsMinimumWidth])
         assetsScrollView.setContentHuggingPriority(.defaultLow, for: .vertical)
         assetsScrollView.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
         assetsScrollView.isHidden = true
@@ -730,10 +737,12 @@ class ReleaseNotesViewController: NSViewController, NSTextViewDelegate {
         
         let paragraphStyle = NSMutableParagraphStyle()
         paragraphStyle.alignment = .center
+        paragraphStyle.lineBreakMode = .byTruncatingTail
         attrString.addAttribute(.paragraphStyle, value: paragraphStyle, range: NSRange(location: 0, length: attrString.length))
         attrString.addAttribute(.font, value: NSFont.systemFont(ofSize: titleFontSize, weight: .bold), range: NSRange(location: 0, length: attrString.length))
         attrString.addAttribute(.foregroundColor, value: NSColor.labelColor, range: NSRange(location: 0, length: attrString.length))
         titleLabel.attributedStringValue = attrString
+        titleLabel.toolTip = info.name
         
         // --- DESCRIPTION (About) ---
         if let configRepo = ConfigManager.shared.config.repos.first(where: { $0.name == info.name }),
@@ -816,6 +825,7 @@ class ReleaseNotesViewController: NSViewController, NSTextViewDelegate {
             
             do {
                 let htmlAttrStr = try NSMutableAttributedString(data: htmlData, options: options, documentAttributes: nil)
+                Self.fitImportedTables(in: htmlAttrStr)
                 
                 htmlAttrStr.enumerateAttribute(.font, in: NSRange(location: 0, length: htmlAttrStr.length), options: .longestEffectiveRangeNotRequired) { value, range, stop in
                     if let font = value as? NSFont {
@@ -900,6 +910,54 @@ class ReleaseNotesViewController: NSViewController, NSTextViewDelegate {
         }
         textView.window?.invalidateCursorRects(for: textView)
     }
+
+    static func fitImportedTables(in text: NSAttributedString) {
+        var cellsByTable: [ObjectIdentifier: [NSTextTableBlock]] = [:]
+        var visitedCells: Set<ObjectIdentifier> = []
+        text.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: text.length)) { value, _, _ in
+            guard let style = value as? NSParagraphStyle else { return }
+            for case let cell as NSTextTableBlock in style.textBlocks {
+                if visitedCells.insert(ObjectIdentifier(cell)).inserted {
+                    cellsByTable[ObjectIdentifier(cell.table), default: []].append(cell)
+                }
+            }
+        }
+
+        for cells in cellsByTable.values {
+            guard let table = cells.first?.table else { continue }
+            table.setContentWidth(100, type: .percentage)
+
+            // WebKit can resolve CSS cell widths to points before TextKit sees the text.
+            // Recover each table's original proportions, counting row-spanning cells
+            // in every row they occupy without expanding their ranges.
+            var widthChanges: [Int: (fixed: CGFloat, relative: CGFloat)] = [:]
+            for cell in cells where cell.contentWidth.isFinite && cell.contentWidth > 0 {
+                let (end, overflow) = cell.startingRow.addingReportingOverflow(cell.rowSpan)
+                guard !overflow, end > cell.startingRow else { continue }
+                if cell.contentWidthValueType == .absolute {
+                    widthChanges[cell.startingRow, default: (0, 0)].fixed += cell.contentWidth
+                    widthChanges[end, default: (0, 0)].fixed -= cell.contentWidth
+                } else {
+                    widthChanges[cell.startingRow, default: (0, 0)].relative += cell.contentWidth
+                    widthChanges[end, default: (0, 0)].relative -= cell.contentWidth
+                }
+            }
+            var row: (fixed: CGFloat, relative: CGFloat) = (0, 0)
+            var reference = row
+            for (_, change) in widthChanges.sorted(by: { $0.key < $1.key }) {
+                row.fixed += change.fixed
+                row.relative += change.relative
+                if row.fixed > reference.fixed || (row.fixed == reference.fixed && row.relative > reference.relative) {
+                    reference = row
+                }
+            }
+            guard reference.fixed.isFinite, reference.fixed > 0, reference.relative.isFinite else { continue }
+            let share = max(0, 100 - reference.relative) / reference.fixed
+            for cell in cells where cell.contentWidthValueType == .absolute && cell.contentWidth.isFinite && cell.contentWidth > 0 {
+                cell.setContentWidth(min(100, cell.contentWidth * share), type: .percentage)
+            }
+        }
+    }
     
     private func prepareNotesImages(in html: String, repo: String) -> (String, [NotesImage]) {
         let imageTags = try! NSRegularExpression(pattern: #"<img(?=[\s/>])(?:[^>"']|"[^"]*"|'[^']*')*>"#, options: .caseInsensitive)
@@ -960,7 +1018,7 @@ class ReleaseNotesViewController: NSViewController, NSTextViewDelegate {
         textView.textStorage?.setAttributedString(text)
         guard !urls.isEmpty else { return }
         let backingScale = max(1, ceil(view.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2))
-        let displayWidth = max(1, Int(ceil((Constants.notesWindowWidth - 50) * backingScale)))
+        let displayWidth = max(1, Int(ceil((preferredContentSize.width - 50) * backingScale)))
         let api = GitHubAPI.shared
         let pending = urls.filter { url in
             guard let image = api.getRAMCachedImage(from: url, displayWidth: displayWidth) else { return true }
@@ -1449,10 +1507,27 @@ class ReleaseNotesViewController: NSViewController, NSTextViewDelegate {
         }
     }
     
+    private var presentationLimit: NSSize?
+
+    func setPresentationLimit(_ limit: NSSize?) {
+        presentationLimit = limit
+        if isViewLoaded { syncScaleGeometry() }
+    }
+
     private func syncScaleGeometry() {
-        viewWidthConstraint?.constant = Constants.notesWindowWidth
-        descriptionLabel?.preferredMaxLayoutWidth = Constants.notesWindowWidth - (76 * Constants.menuScale)
-        preferredContentSize = NSSize(width: Constants.notesWindowWidth, height: Constants.notesWindowHeight)
+        let size = NSSize(
+            width: min(Constants.notesWindowWidth, presentationLimit?.width ?? .infinity),
+            height: min(Constants.notesWindowHeight, presentationLimit?.height ?? .infinity)
+        )
+        viewWidthConstraint?.constant = size.width
+        descriptionLabel?.preferredMaxLayoutWidth = max(1, size.width - (76 * Constants.menuScale))
+        // Keep file metadata available when the Notes column is too narrow for an asset row.
+        let assetRowWidth = ceil(350 * Constants.menuScale)
+        assetsMinimumWidth?.constant = assetRowWidth
+        let legacyScrollerWidth = assetsScrollView.scrollerStyle == .legacy
+            ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
+        assetsScrollView.hasHorizontalScroller = size.width - legacyScrollerWidth < assetRowWidth
+        preferredContentSize = size
     }
 
     func updateLayoutForScaleChange() {
