@@ -3,9 +3,21 @@ import Cocoa
 class AboutViewController: NSViewController {
     private let iconView = AboutEyeButton(frame: .zero)
     var onEyeGreeting: (() -> Void)?
+    private var blinkTimer: Timer?
+
+    func setRefreshing(_ refreshing: Bool) { iconView.setRefreshing(refreshing) }
     
-    class AboutView: NSView {
+    class AboutView: ScaledAccessoryPopoverView {
         override var acceptsFirstResponder: Bool { true }
+
+        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+               event.charactersIgnoringModifiers?.lowercased() == "t",
+               let delegate = NSApp.delegate as? AppDelegate {
+                return delegate.handleGlobalShortcuts(with: event)
+            }
+            return super.performKeyEquivalent(with: event)
+        }
     }
     
     class HoverablePillView: NSView {
@@ -43,6 +55,7 @@ class AboutViewController: NSViewController {
     override func loadView() {
         let container = AboutView(frame: NSRect(x: 0, y: 0, width: 280, height: 380))
         self.view = container
+        let content = container.content
         
         // The NSPopover container provides native translucent material automatically,
         // matching Preferences and Notes windows — no manual NSVisualEffectView needed.
@@ -52,15 +65,13 @@ class AboutViewController: NSViewController {
         mainStack.spacing = 24
         mainStack.edgeInsets = NSEdgeInsets(top: 40, left: 30, bottom: 40, right: 30)
         mainStack.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(mainStack)
+        content.addSubview(mainStack)
         
         NSLayoutConstraint.activate([
-            mainStack.topAnchor.constraint(equalTo: container.topAnchor),
-            mainStack.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            mainStack.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            mainStack.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            
-            container.widthAnchor.constraint(equalToConstant: 280)
+            mainStack.topAnchor.constraint(equalTo: content.topAnchor),
+            mainStack.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            mainStack.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            mainStack.bottomAnchor.constraint(equalTo: content.bottomAnchor)
         ])
         
         // --- Identity Group (Icon + Name) ---
@@ -71,8 +82,9 @@ class AboutViewController: NSViewController {
         
         iconView.onGreeting = { [weak self] in self?.onEyeGreeting?() }
         iconView.translatesAutoresizingMaskIntoConstraints = false
-        iconView.widthAnchor.constraint(equalToConstant: 100).isActive = true
-        iconView.heightAnchor.constraint(equalToConstant: 100).isActive = true
+        let iconWidth = iconView.widthAnchor.constraint(equalToConstant: 100)
+        let iconHeight = iconView.heightAnchor.constraint(equalToConstant: 100)
+        NSLayoutConstraint.activate([iconWidth, iconHeight])
         identityStack.addArrangedSubview(iconView)
         
         let namePill = createPill(text: "Mino", color: .systemBlue, fontSize: 18, isClickable: true)
@@ -100,21 +112,41 @@ class AboutViewController: NSViewController {
         infoStack.addArrangedSubview(authorPill)
         
         mainStack.addArrangedSubview(infoStack)
+        let labels: [(NSView, CGFloat)] = [(namePill, 18), (versionLabel, 11), (authorPill, 10)]
+        container.configureLayout(horizontalPadding: 60) { scale in
+            iconWidth.constant = 100 * scale
+            iconHeight.constant = 100 * scale
+            for (pill, pointSize) in labels {
+                (pill.subviews.first as? NSTextField)?.font = .systemFont(ofSize: pointSize * scale, weight: .bold)
+            }
+        }
     }
     
     override func viewWillAppear() {
         super.viewWillAppear()
-        self.preferredContentSize = self.view.fittingSize
+        if preferredContentSize == .zero, let root = view as? ScaledAccessoryPopoverView {
+            preferredContentSize = root.preferredSize(availableSize: nil)
+        }
     }
     
     override func viewDidAppear() {
         super.viewDidAppear()
         self.view.window?.makeFirstResponder(self.view)
+        blinkTimer?.invalidate()
+        blinkTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self else { timer.invalidate(); return }
+                self.iconView.blinkIfIdle()
+            }
+        }
     }
 
     override func viewWillDisappear() {
         super.viewWillDisappear()
+        blinkTimer?.invalidate()
+        blinkTimer = nil
         iconView.stopReaction()
+        iconView.setRefreshing(false)
     }
     
     @objc private func openGitHub() {

@@ -16,6 +16,9 @@ final class AboutEyeButton: NSButton {
     )
     private var reaction: Reaction?
     private var reactionTimer: Timer?
+    private var refreshTimer: Timer?
+    private var refreshStart: CFTimeInterval?
+    private var blinkOnly = false
     var onGreeting: (() -> Void)?
 
     override init(frame: NSRect) {
@@ -40,8 +43,9 @@ final class AboutEyeButton: NSButton {
         playReaction(reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
     }
 
-    func playReaction(reduceMotion: Bool) {
+    func playReaction(reduceMotion: Bool, greeting: Bool = true) {
         stopReaction()
+        blinkOnly = !greeting
         reaction = reduceMotion ? .flash : .watching(since: CACurrentMediaTime())
         let timer = Timer(timeInterval: reduceMotion ? 0.45 : 1.0 / 60, repeats: !reduceMotion) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -50,7 +54,7 @@ final class AboutEyeButton: NSButton {
         }
         reactionTimer = timer
         RunLoop.main.add(timer, forMode: .common)
-        if !reduceMotion { onGreeting?() }
+        if !reduceMotion && greeting { onGreeting?() }
         needsDisplay = true
     }
 
@@ -61,14 +65,45 @@ final class AboutEyeButton: NSButton {
         needsDisplay = true
     }
 
+    func blinkIfIdle() {
+        guard reaction == nil, refreshStart == nil,
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        playReaction(reduceMotion: false, greeting: false)
+    }
+
+    func setRefreshing(_ refreshing: Bool) {
+        guard refreshing, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            refreshTimer?.invalidate()
+            refreshTimer = nil
+            refreshStart = nil
+            needsDisplay = true
+            return
+        }
+        guard refreshTimer == nil else { return }
+        refreshStart = CACurrentMediaTime()
+        refreshTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self else { timer.invalidate(); return }
+                if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                    self.setRefreshing(false)
+                } else {
+                    self.needsDisplay = true
+                }
+            }
+        }
+    }
+
     override func viewWillMove(toWindow newWindow: NSWindow?) {
-        if newWindow == nil { stopReaction() }
+        if newWindow == nil {
+            stopReaction()
+            setRefreshing(false)
+        }
         super.viewWillMove(toWindow: newWindow)
     }
 
     private func advanceReaction() {
         guard case let .watching(start) = reaction,
-              CACurrentMediaTime() - start < Self.reactionDuration,
+              CACurrentMediaTime() - start < (blinkOnly ? Self.blinkDuration : Self.reactionDuration),
               !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
             stopReaction()
             return
@@ -111,8 +146,9 @@ final class AboutEyeButton: NSButton {
         } else {
             color = tint
         }
+        let rotation = refreshStart.map { -CGFloat((CACurrentMediaTime() - $0).truncatingRemainder(dividingBy: 1)) * 2 * .pi } ?? 0
         FelineEyeIcon.drawSolid(center: CGPoint(x: tile.midX, y: tile.midY), scale: side * 36 / 1024,
                                flipped: isFlipped, color: color,
-                               pupilOffset: pose.pupilOffset, openness: pose.openness)
+                               pupilOffset: pose.pupilOffset, openness: pose.openness, rotation: rotation)
     }
 }

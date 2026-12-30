@@ -147,6 +147,7 @@ Accessible via the **Preferences** menu item:
 | Option | Description |
 |--------|-------------|
 | **GitHub Account** | Connect via OAuth for 5,000 req/hr limit (vs 60/hr unauthenticated) |
+| **Menu bar icon** | Choose an outline or filled eye |
 | **Menu layout** | Segmented control: Choose between 3 distinct UI arrangements (Columns, Cards, Tags) |
 | **Text Size** | Stepped picker control: Choose your preferred reading comfort (11pt to 21pt) |
 | **Sort by** | Segmented control: Date or Name |
@@ -160,7 +161,7 @@ Preferences follows the menu zoom. Labels, icons, and controls grow while margin
 
 ### About Mino
 
-Right-click the status bar icon or press `CMD + M` with the menu open. The tentacles around About Mino stay still when Reduce Motion is enabled.
+Right-click the status bar icon or press `CMD + M` with the menu open. Press `CMD + T` to show or hide the tentacles. Reduce Motion keeps the tentacles still.
 
 ### System Permissions
 
@@ -216,6 +217,7 @@ Use these shortcuts while the main menu is open:
 | `CMD + ,` | Open Preferences |
 | `CMD + G` | Toggle liquid-crystal reflection sheen effect |
 | `CMD + H` | Toggle the beer mug handle (ASA) |
+| `CMD + T` | Show or hide the About Mino tentacles |
 | `CMD + V` | Quick Add repository detected on clipboard |
 | `CMD + F` | Focus Search field |
 | `CMD + R` | Refresh metadata and version for selected repo (or full refresh if none selected) |

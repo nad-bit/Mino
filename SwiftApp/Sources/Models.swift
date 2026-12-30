@@ -54,6 +54,8 @@ struct AppConfig: Codable {
     var menuFontSize: CGFloat?
     var downloadPath: String?
     var beerHandleEnabled: Bool?
+    var filledStatusEye: Bool?
+    var tentaclesEnabled: Bool?
     var menuScale: Double?
     var sheenEffectEnabled: Bool?
     var lastAddedRepo: String?
@@ -69,6 +71,8 @@ struct AppConfig: Codable {
         case menuFontSize = "menu_font_size"
         case downloadPath = "download_path"
         case beerHandleEnabled = "beer_handle_enabled"
+        case filledStatusEye = "filled_status_eye"
+        case tentaclesEnabled = "tentacles_enabled"
         case menuScale = "menu_scale"
         case sheenEffectEnabled = "sheen_effect_enabled"
         case lastAddedRepo = "last_added_repo"
@@ -91,6 +95,8 @@ struct AppConfig: Codable {
         menuFontSize = try container.decodeIfPresent(CGFloat.self, forKey: .menuFontSize)
         downloadPath = (try container.decodeIfPresent(String.self, forKey: .downloadPath)) ?? "~/Desktop"
         beerHandleEnabled = try container.decodeIfPresent(Bool.self, forKey: .beerHandleEnabled)
+        filledStatusEye = try container.decodeIfPresent(Bool.self, forKey: .filledStatusEye)
+        tentaclesEnabled = try container.decodeIfPresent(Bool.self, forKey: .tentaclesEnabled)
         menuScale = try container.decodeIfPresent(Double.self, forKey: .menuScale)
         sheenEffectEnabled = try container.decodeIfPresent(Bool.self, forKey: .sheenEffectEnabled)
         lastAddedRepo = try container.decodeIfPresent(String.self, forKey: .lastAddedRepo)

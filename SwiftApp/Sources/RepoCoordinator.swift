@@ -324,6 +324,7 @@ class RepoCoordinator {
             if popover.isShown {
                 popover.close()
             } else if let btn = delegate.statusItem.button {
+                delegate.sizeAccessoryPopover(popover, relativeTo: btn)
                 popover.show(relativeTo: btn.bounds, of: btn, preferredEdge: .minY)
                 // Focus slightly delayed for NSPopover reliability
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {

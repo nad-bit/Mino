@@ -93,12 +93,12 @@ final class TextSizePickerView: NSSegmentedControl {
         self.controlSize = controlSize
         let smallImage = NSImage(systemSymbolName: "textformat", accessibilityDescription: Translations.get("textSizeSmall"))
         let largeImage = NSImage(systemSymbolName: "textformat", accessibilityDescription: Translations.get("textSizeLarge"))
-        setImage(smallImage?.withSymbolConfiguration(.init(pointSize: 10 * scale, weight: .medium)), forSegment: 0)
-        setImage(largeImage?.withSymbolConfiguration(.init(pointSize: 15 * scale, weight: .medium)), forSegment: 2)
+        setImage(smallImage?.withSymbolConfiguration(.init(pointSize: 10 * scale, weight: .regular)), forSegment: 0)
+        setImage(largeImage?.withSymbolConfiguration(.init(pointSize: 15 * scale, weight: .regular)), forSegment: 2)
         for segment in 0..<segmentCount {
             setWidth(menuPreferenceSegmentWidth * scale, forSegment: segment)
         }
-        valueLabel.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize * scale, weight: .semibold)
+        valueLabel.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize * scale, weight: .regular)
     }
 
     @objc private func segmentPressed() {
@@ -179,6 +179,7 @@ class SettingsViewController: NSViewController, NSTextFieldDelegate, OAuthWindow
     private let ownerLabel = NSTextField(labelWithString: "")
     private let newIndicatorLabel = NSTextField(labelWithString: "")
     let newIndicatorStepper = NSStepper()
+    let statusEyeSegment = NSSegmentedControl()
     let sortSegment = NSSegmentedControl()
     let layoutSegment = NSSegmentedControl()
     let textSizePicker = TextSizePickerView()
@@ -199,6 +200,7 @@ class SettingsViewController: NSViewController, NSTextFieldDelegate, OAuthWindow
     
     // Liquid-crystal reflection overlay
     private let sheenOverlay = SheenOverlayView()
+    private var sheenCards: [NSBox] = []
     private let settingsForm = SettingsFormView()
     private let formScrollView = NSScrollView()
     private var cardWidths: [NSLayoutConstraint] = []
@@ -223,8 +225,12 @@ class SettingsViewController: NSViewController, NSTextFieldDelegate, OAuthWindow
         formScrollView.documentView = settingsForm
         view.addSubview(formScrollView)
         setupUI()
+        let clip = formScrollView.contentView
+        clip.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(updateSheenMask),
+                                               name: NSView.boundsDidChangeNotification, object: clip)
 
-        // Keep the reflection behind Preferences controls and cards so it sweeps the background only.
+        // A shared beam behind the controls is clipped to the individual cards.
         sheenOverlay.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(sheenOverlay, positioned: .below, relativeTo: view.subviews.first)
         NSLayoutConstraint.activate([
@@ -271,6 +277,7 @@ class SettingsViewController: NSViewController, NSTextFieldDelegate, OAuthWindow
         }
         
         // 2. Menu Layout Segment
+        controls.append(statusEyeSegment)
         controls.append(layoutSegment)
         
         // 3. Text Size Picker Segment
@@ -383,7 +390,7 @@ class SettingsViewController: NSViewController, NSTextFieldDelegate, OAuthWindow
             } else if control is TextSizePickerView {
                 return false
             } else if let seg = control as? NSSegmentedControl {
-                if seg == sortSegment {
+                if seg == sortSegment || seg == statusEyeSegment {
                     seg.selectedSegment = (seg.selectedSegment == 0 ? 1 : 0)
                     seg.sendAction(seg.action, to: seg.target)
                     return true
@@ -548,6 +555,17 @@ class SettingsViewController: NSViewController, NSTextFieldDelegate, OAuthWindow
         
         formStack.addArrangedSubview(createGroupBox(for: tokenStack))
         
+        let eyeStack = createInnerStack()
+        statusEyeSegment.segmentCount = 2
+        statusEyeSegment.segmentStyle = .rounded
+        statusEyeSegment.target = self
+        statusEyeSegment.action = #selector(statusEyeChanged(_:))
+        updateStatusEyeSegments(scale: 1)
+        let eyeLabel = NSTextField(labelWithString: Translations.get("statusEyeStyle"))
+        statusEyeSegment.setAccessibilityLabel(eyeLabel.stringValue)
+        addSettingsRow(to: eyeStack, label: eyeLabel, controls: [statusEyeSegment], fillsWidth: true)
+        formStack.addArrangedSubview(createGroupBox(for: eyeStack))
+
         // --- 2. Menu Settings Section ---
         let menuStack = createInnerStack()
         menuStack.spacing = 12 // Consistent spacing
@@ -700,7 +718,7 @@ class SettingsViewController: NSViewController, NSTextFieldDelegate, OAuthWindow
         newIndicatorStepper.controlSize = badgeControlSize
 
         let nativeSize: NSControl.ControlSize = scale >= 1.3 ? .large : .regular
-        for control in [layoutSegment, sortSegment] {
+        for control in [layoutSegment, sortSegment, statusEyeSegment] {
             control.controlSize = nativeSize
         }
         for (index, symbol) in ["list.bullet", "square.grid.2x2", "tag"].enumerated() {
@@ -710,11 +728,27 @@ class SettingsViewController: NSViewController, NSTextFieldDelegate, OAuthWindow
         }
         sortSegment.setImage(scaledSymbol("textformat.abc", label: Translations.get("sortNameOnly"), scale: scale), forSegment: 0)
         sortSegment.setImage(scaledSymbol("clock", label: Translations.get("sortDateOnly"), scale: scale), forSegment: 1)
+        updateStatusEyeSegments(scale: scale)
         textSizePicker.updatePresentation(scale: scale, controlSize: nativeSize)
         intervalSlider.controlSize = nativeSize
         sliderWidth?.constant = 3 * menuPreferenceSegmentWidth * scale
         loginSwitch.controlSize = nativeSize
         ownerCheckbox.controlSize = nativeSize
+    }
+
+    private func updateStatusEyeSegments(scale: CGFloat) {
+        for (index, key) in ["statusEyeOutline", "statusEyeFilled"].enumerated() {
+            let image = FelineEyeIcon.createIcon(size: NSSize(width: 18 * scale, height: 16 * scale), filled: index == 1)
+            image.accessibilityDescription = Translations.get(key)
+            statusEyeSegment.setImage(image, forSegment: index)
+            statusEyeSegment.setToolTip(image.accessibilityDescription, forSegment: index)
+            statusEyeSegment.setWidth(menuPreferenceSegmentWidth * scale, forSegment: index)
+        }
+    }
+
+    @objc private func statusEyeChanged(_ sender: NSSegmentedControl) {
+        ConfigManager.shared.modifyConfig { $0.filledStatusEye = sender.selectedSegment == 1 }
+        (NSApp.delegate as? AppDelegate)?.updateStatusIcon(hasUpdates: UserDefaults.standard.bool(forKey: "HasUnreadPulse"))
     }
 
     private var badgeControlSize: NSControl.ControlSize {
@@ -784,6 +818,8 @@ class SettingsViewController: NSViewController, NSTextFieldDelegate, OAuthWindow
         // Load Sort By
         sortSegment.selectedSegment = (ConfigManager.shared.config.sortBy == "name") ? 0 : 1
         
+        statusEyeSegment.selectedSegment = ConfigManager.shared.config.filledStatusEye == true ? 1 : 0
+
         // Load Layout
         let layout = ConfigManager.shared.config.menuLayout ?? "columns"
         let layoutIndex = ["columns", "cards", "tags"].firstIndex(of: layout) ?? 0
@@ -1104,6 +1140,7 @@ class SettingsViewController: NSViewController, NSTextFieldDelegate, OAuthWindow
         
         let width = box.widthAnchor.constraint(equalToConstant: Self.baseCardWidth)
         cardWidths.append(width)
+        sheenCards.append(box)
         NSLayoutConstraint.activate([
             innerStack.topAnchor.constraint(equalTo: cv.topAnchor, constant: 10),
             innerStack.bottomAnchor.constraint(equalTo: cv.bottomAnchor, constant: -10),
@@ -1281,7 +1318,20 @@ class SettingsViewController: NSViewController, NSTextFieldDelegate, OAuthWindow
     
     /// Sweeps a liquid-crystal reflection band across the Settings view.
     func sweepSheen(delay: TimeInterval, duration: TimeInterval, startX: CGFloat, endX: CGFloat) {
+        view.layoutSubtreeIfNeeded()
+        updateSheenMask()
         sheenOverlay.sweep(delay: delay, duration: duration, startX: startX, endX: endX)
+    }
+
+    @objc private func updateSheenMask() {
+        let path = CGMutablePath()
+        for card in sheenCards {
+            let frame = sheenOverlay.convert(card.bounds, from: card)
+            path.addRoundedRect(in: frame, cornerWidth: card.cornerRadius, cornerHeight: card.cornerRadius)
+        }
+        let mask = CAShapeLayer()
+        mask.path = path
+        sheenOverlay.layer?.mask = mask
     }
 }
 

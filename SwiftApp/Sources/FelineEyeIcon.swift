@@ -10,10 +10,17 @@ enum FelineEyeIcon {
     ///   - size: Canvas size (defaults to 18x16 pt for menu bar).
     ///   - hasUpdates: When `true`, the vertical slit pupil lights up in alert red and widens.
     ///                 When `false`, returns a template image for automatic theme adaptation.
-    static func createIcon(size: NSSize = NSSize(width: 18, height: 16), hasUpdates: Bool = false) -> NSImage {
+    static func createIcon(size: NSSize = NSSize(width: 18, height: 16), hasUpdates: Bool = false, filled: Bool = false) -> NSImage {
         let img = NSImage(size: size, flipped: false) { bounds in
             guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
             
+            if filled {
+                drawSolid(center: CGPoint(x: bounds.midX, y: bounds.midY),
+                          scale: min(bounds.width / 18, bounds.height / 16),
+                          flipped: false, color: hasUpdates ? .systemRed : .labelColor)
+                return true
+            }
+
             ctx.saveGState()
             let scaleX = bounds.width / 18.0
             let scaleY = bounds.height / 16.0
@@ -112,11 +119,12 @@ enum FelineEyeIcon {
     }
 
     static func drawSolid(center: CGPoint, scale: CGFloat, flipped: Bool, color: NSColor,
-                          pupilOffset: CGPoint = .zero, openness: CGFloat = 1) {
+                          pupilOffset: CGPoint = .zero, openness: CGFloat = 1, rotation: CGFloat = 0) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         context.saveGState()
         defer { context.restoreGState() }
         context.translateBy(x: center.x, y: center.y)
+        context.rotate(by: rotation)
         context.scaleBy(x: scale, y: (flipped ? -scale : scale) * openness)
         context.translateBy(x: -9, y: -8)
 

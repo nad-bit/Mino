@@ -2,8 +2,8 @@
 set -e
 
 APP_NAME="Mino"
-VERSION="2.4.4"
-BUILD_NUMBER="336"
+VERSION="2.4.5"
+BUILD_NUMBER="337"
 BUILD_DIR="build"
 
 run_audit_tests() {

@@ -15,8 +15,9 @@ class AddRepoViewController: NSViewController, NSTextFieldDelegate, NSWindowDele
     override func loadView() {
         // Use a plain NSView as root — the NSPopover container provides the native
         // translucent material automatically, matching Preferences and Notes windows.
-        let rootView = NSView(frame: NSRect(x: 0, y: 0, width: 240, height: 145))
+        let rootView = ScaledAccessoryPopoverView(frame: NSRect(x: 0, y: 0, width: 240, height: 145))
         self.view = rootView
+        let content = rootView.content
         
         let mainStack = NSStackView()
         mainStack.orientation = .vertical
@@ -24,16 +25,13 @@ class AddRepoViewController: NSViewController, NSTextFieldDelegate, NSWindowDele
         mainStack.spacing = 14
         mainStack.edgeInsets = NSEdgeInsets(top: 18, left: 20, bottom: 18, right: 20)
         mainStack.translatesAutoresizingMaskIntoConstraints = false
-        rootView.addSubview(mainStack)
+        content.addSubview(mainStack)
         
         NSLayoutConstraint.activate([
-            mainStack.topAnchor.constraint(equalTo: rootView.topAnchor),
-            mainStack.leadingAnchor.constraint(equalTo: rootView.leadingAnchor),
-            mainStack.trailingAnchor.constraint(equalTo: rootView.trailingAnchor),
-            mainStack.bottomAnchor.constraint(equalTo: rootView.bottomAnchor),
-            
-            rootView.widthAnchor.constraint(equalToConstant: 240),
-            rootView.heightAnchor.constraint(equalToConstant: 145)
+            mainStack.topAnchor.constraint(equalTo: content.topAnchor),
+            mainStack.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            mainStack.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            mainStack.bottomAnchor.constraint(equalTo: content.bottomAnchor)
         ])
         
         eyeButton.translatesAutoresizingMaskIntoConstraints = false
@@ -78,21 +76,40 @@ class AddRepoViewController: NSViewController, NSTextFieldDelegate, NSWindowDele
         
         mainStack.addArrangedSubview(okButton)
         
+        let eyeWidth = eyeButton.widthAnchor.constraint(equalToConstant: 60)
+        let eyeHeight = eyeButton.heightAnchor.constraint(equalToConstant: 40)
+        let buttonWidth = okButton.widthAnchor.constraint(equalToConstant: 80)
+        let buttonHeight = okButton.heightAnchor.constraint(equalToConstant: 24)
         NSLayoutConstraint.activate([
-            eyeButton.widthAnchor.constraint(equalToConstant: 60),
-            eyeButton.heightAnchor.constraint(equalToConstant: 40),
+            eyeWidth,
+            eyeHeight,
             inputField.widthAnchor.constraint(equalTo: mainStack.widthAnchor, constant: -20),
             underline.heightAnchor.constraint(equalToConstant: 1),
             underline.widthAnchor.constraint(equalTo: inputField.widthAnchor, multiplier: 0.8),
-            okButton.widthAnchor.constraint(equalToConstant: 80),
-            okButton.heightAnchor.constraint(equalToConstant: 24)
+            buttonWidth,
+            buttonHeight
         ])
+        rootView.configureLayout(horizontalPadding: 40) { [weak self] scale in
+            guard let self else { return }
+            eyeWidth.constant = 60 * scale
+            eyeHeight.constant = 40 * scale
+            buttonWidth.constant = 80 * scale
+            buttonHeight.constant = 24 * scale
+            self.inputField.font = .systemFont(ofSize: 13 * scale, weight: .medium)
+            self.okButton.controlSize = scale >= 1.25 ? .regular : .small
+            let title = NSMutableAttributedString(attributedString: attrTitle)
+            title.addAttribute(.font, value: NSFont.systemFont(ofSize: 10 * scale, weight: .medium),
+                               range: NSRange(location: 0, length: title.length))
+            self.okButton.attributedTitle = title
+        }
     }
     
     override func viewWillAppear() {
         super.viewWillAppear()
         resetAndPrepare()
-        self.preferredContentSize = NSSize(width: 240, height: 145)
+        if preferredContentSize == .zero, let root = view as? ScaledAccessoryPopoverView {
+            preferredContentSize = root.preferredSize(availableSize: nil)
+        }
     }
     
     override func viewDidAppear() {
@@ -118,7 +135,7 @@ class AddRepoViewController: NSViewController, NSTextFieldDelegate, NSWindowDele
     }
     
     private func resetAndPrepare() {
-        eyeButton.resetAppearance()
+        eyeButton.eyeColor = Utils.appIconColor
         
         checkClipboardForRepo()
         
@@ -141,23 +158,19 @@ class AddRepoViewController: NSViewController, NSTextFieldDelegate, NSWindowDele
         errorTintReset?.cancel()
         errorTintReset = nil
         eyeButton.layer?.removeAllAnimations()
-        eyeButton.showCloseFeedback()
-        
-        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            let shake = CAKeyframeAnimation(keyPath: "transform.translation.x")
-            shake.timingFunction = CAMediaTimingFunction(name: .linear)
-            shake.duration = 0.4
-            shake.values = [-6.0, 6.0, -5.0, 5.0, -4.0, 4.0, -2.0, 2.0, 0.0]
-            eyeButton.layer?.add(shake, forKey: "shakeNode")
-        }
-        
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let close = DispatchWorkItem { [weak self] in
             guard let self, let popover = (NSApp.delegate as? AppDelegate)?.addRepoPopover,
                   popover.contentViewController === self else { return }
             popover.close()
         }
+        if reduceMotion {
+            close.perform()
+            return
+        }
+        eyeButton.blink(closing: true)
         closeWorkItem = close
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: close)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.20, execute: close)
     }
     
     private func checkClipboardForRepo() {
@@ -167,6 +180,7 @@ class AddRepoViewController: NSViewController, NSTextFieldDelegate, NSWindowDele
         if let clipboardRepo = Utils.getGitHubRepoFromClipboard() {
             if !ConfigManager.shared.config.repos.contains(where: { $0.name.lowercased() == clipboardRepo.lowercased() }) {
                 inputField.stringValue = clipboardRepo
+                eyeButton.blink()
             }
         }
     }

@@ -18,6 +18,7 @@ final class AboutTentaclePanel: NSPanel {
     private weak var anchorView: NSView?
     private var appearanceObserver: NSKeyValueObservation?
     private var greetingReset: DispatchWorkItem?
+    private var refreshing = false
 
     init() {
         super.init(contentRect: NSRect(x: 0, y: 0, width: 1, height: 1), styleMask: [.nonactivatingPanel, .borderless],
@@ -72,7 +73,7 @@ final class AboutTentaclePanel: NSPanel {
     }
 
     @objc private func reposition(_ notification: Notification? = nil) {
-        guard let anchorView, let window = anchorView.window else {
+        guard let anchorView, let window = anchorView.window, window.windowNumber > 0 else {
             conceal()
             return
         }
@@ -91,9 +92,7 @@ final class AboutTentaclePanel: NSPanel {
             tentacle.place(in: localFrame, extendsLeft: placement.extendsLeft)
         }
         level = window.level
-        if !isVisible {
-            orderFrontRegardless()
-        }
+        order(.below, relativeTo: window.windowNumber)
         updateMotion()
     }
 
@@ -128,6 +127,15 @@ final class AboutTentaclePanel: NSPanel {
         orderOut(nil)
     }
 
+    func setRefreshing(_ refreshing: Bool) {
+        guard self.refreshing != refreshing else { return }
+        self.refreshing = refreshing
+        if greetingReset == nil {
+            tentacles.forEach { $0.setMotionEnabled(false) }
+            updateMotion()
+        }
+    }
+
     func greet() {
         guard isVisible, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
         let duration: CFTimeInterval = 0.65
@@ -157,7 +165,7 @@ final class AboutTentaclePanel: NSPanel {
 
     @objc private func updateMotion(_ notification: Notification? = nil) {
         let enabled = isVisible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        tentacles.forEach { $0.setMotionEnabled(enabled) }
+        tentacles.forEach { $0.setMotionEnabled(enabled, refreshing: refreshing) }
     }
 }
 
@@ -232,7 +240,7 @@ private final class AboutTentacleView: NSView {
         CATransaction.commit()
     }
 
-    func setMotionEnabled(_ enabled: Bool) {
+    func setMotionEnabled(_ enabled: Bool, refreshing: Bool = false) {
         guard enabled else {
             maskLayer.removeAnimation(forKey: animationKey)
             borderLayer.removeAnimation(forKey: animationKey)
@@ -240,10 +248,10 @@ private final class AboutTentacleView: NSView {
         }
         guard maskLayer.animation(forKey: animationKey) == nil else { return }
 
-        let offsets: [CGFloat] = [0, 6, -3, 3, 0, -4, 0]
+        let offsets: [CGFloat] = refreshing ? [0, 9, -5, 5, 0, -6, 0] : [0, 6, -3, 3, 0, -4, 0]
         animatePath(offsets.map { tentaclePath(tipOffset: $0) },
                     keyTimes: [0, 0.16, 0.32, 0.47, 0.61, 0.81, 1],
-                    beginTime: CACurrentMediaTime() + delay, duration: duration, repeats: true)
+                    beginTime: CACurrentMediaTime() + delay, duration: refreshing ? duration * 0.50 : duration, repeats: true)
     }
 
     func greet(beginTime: CFTimeInterval, duration: CFTimeInterval) {

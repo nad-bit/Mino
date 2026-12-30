@@ -10,7 +10,6 @@ final class AddRepoEyeButton: NSButton {
     private var gazeTimer: Timer?
     private var pupilOffset = CGPoint.zero
     private var targetOffset = CGPoint.zero
-    private var showsCloseIcon = false
 
     var eyeColor = Utils.appIconColor {
         didSet { needsDisplay = true }
@@ -69,18 +68,23 @@ final class AddRepoEyeButton: NSButton {
         centerPupil()
     }
 
-    func showCloseFeedback() {
-        stopFollowingPointer()
-        showsCloseIcon = true
-        contentTintColor = .systemRed
-        image = FelineEyeIcon.createSlashIcon(size: bounds.size)
-        needsDisplay = true
-    }
-
-    func resetAppearance() {
-        showsCloseIcon = false
-        image = nil
-        eyeColor = Utils.appIconColor
+    func blink(closing: Bool = false) {
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        if let layer, layer.anchorPoint != CGPoint(x: 0.5, y: 0.5) {
+            let frame = layer.frame
+            layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+            layer.position = CGPoint(x: frame.midX, y: frame.midY)
+        }
+        let blink = CAKeyframeAnimation(keyPath: "transform.scale.y")
+        blink.values = closing ? [1, 0.06] : [1, 0.06, 1]
+        blink.duration = closing ? 0.20 : 0.26
+        blink.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        if closing {
+            stopFollowingPointer()
+            blink.fillMode = .forwards
+            blink.isRemovedOnCompletion = false
+        }
+        layer?.add(blink, forKey: "mino.addRepoBlink")
     }
 
     override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
@@ -160,10 +164,6 @@ final class AddRepoEyeButton: NSButton {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        if showsCloseIcon {
-            super.draw(dirtyRect)
-            return
-        }
         FelineEyeIcon.drawSolid(center: CGPoint(x: bounds.midX, y: bounds.midY),
                                scale: min(bounds.width / 20, bounds.height / 13),
                                flipped: isFlipped, color: eyeColor, pupilOffset: pupilOffset)

@@ -97,7 +97,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSPopov
             
             // Create custom image view using signature Feline Eye vector icon
             let hasPulse = UserDefaults.standard.bool(forKey: "HasUnreadPulse")
-            let eyeImage = FelineEyeIcon.createIcon(hasUpdates: hasPulse)
+            let eyeImage = FelineEyeIcon.createIcon(hasUpdates: hasPulse, filled: ConfigManager.shared.config.filledStatusEye == true)
             
             statusIconView = NSImageView(image: eyeImage)
             statusIconView.translatesAutoresizingMaskIntoConstraints = false
@@ -421,6 +421,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSPopov
             sizeSettingsPopover(popover, controller: controller, relativeTo: headerView)
         }
 
+        if let button = statusButton {
+            for popover in [aboutPopover, addRepoPopover].compactMap({ $0 }) where popover.isShown {
+                sizeAccessoryPopover(popover, relativeTo: button)
+            }
+        }
+
         guard let popover = openNotes, let controller = notesController, let repo = controller.currentRepoName else { return }
         let anchor: NSView? = notesOpenedFromStatusBar ? statusButton :
             mainPopoverVC?.repoViews.first(where: { $0.repoName == repo })
@@ -441,6 +447,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSPopov
         // Leave room for the native arrow and clearance from the screen edges.
         let frame = screen.visibleFrame.insetBy(dx: 20, dy: 20).integral
         return frame.isEmpty ? nil : frame
+    }
+
+    func sizeAccessoryPopover(_ popover: NSPopover, relativeTo anchor: NSView) {
+        guard let controller = popover.contentViewController,
+              let root = controller.view as? ScaledAccessoryPopoverView else { return }
+        let size = root.preferredSize(availableSize: usablePopoverFrame(relativeTo: anchor)?.size)
+        controller.preferredContentSize = size
+        popover.contentSize = size
     }
 
     private func sizeSettingsPopover(_ popover: NSPopover, controller: SettingsViewController, relativeTo anchor: NSView) {
@@ -762,6 +776,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSPopov
             popover.close()
         } else {
             if let btn = statusItem.button {
+                sizeAccessoryPopover(popover, relativeTo: btn)
                 popover.show(relativeTo: btn.bounds, of: btn, preferredEdge: .minY)
                 
                 // CRITICAL: Delaying activation and key state slightly to allow the click event to finish.
@@ -915,7 +930,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSPopov
     }
     
     func updateStatusIcon(hasUpdates: Bool) {
-        statusIconView?.image = FelineEyeIcon.createIcon(hasUpdates: hasUpdates)
+        statusIconView?.image = FelineEyeIcon.createIcon(hasUpdates: hasUpdates, filled: ConfigManager.shared.config.filledStatusEye == true)
         statusIndicatorDot?.isHidden = true
         let meow = Translations.get("meow")
         statusIconView?.toolTip = meow
@@ -1016,7 +1031,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSPopov
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
                 guard let self = self else { return }
                 let currentPulse = UserDefaults.standard.bool(forKey: "HasUnreadPulse")
-                self.statusIconView?.image = FelineEyeIcon.createIcon(hasUpdates: currentPulse)
+                self.statusIconView?.image = FelineEyeIcon.createIcon(hasUpdates: currentPulse, filled: ConfigManager.shared.config.filledStatusEye == true)
             }
             
         case .wiggle:
@@ -1047,6 +1062,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSPopov
     }
     
     func setStatusIconRefreshing(_ isRefreshing: Bool) {
+        if aboutPopover?.isShown == true {
+            (aboutPopover?.contentViewController as? AboutViewController)?.setRefreshing(isRefreshing)
+            aboutTentacles?.setRefreshing(isRefreshing)
+        }
         guard let imageView = statusIconView else { return }
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { return }
         
@@ -1305,13 +1324,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSPopov
     
     func popoverDidShow(_ notification: Notification) {
         guard let popover = notification.object as? NSPopover, popover == aboutPopover else { return }
+        (popover.contentViewController as? AboutViewController)?.setRefreshing(isRefreshing)
         showAboutTentacles()
     }
 
     private func showAboutTentacles() {
-        guard let anchorView = aboutPopover?.contentViewController?.view, anchorView.window != nil else { return }
+        guard ConfigManager.shared.config.tentaclesEnabled != false,
+              let anchorView = aboutPopover?.contentViewController?.view, anchorView.window != nil else { return }
         let tentacles = aboutTentacles ?? AboutTentaclePanel()
         aboutTentacles = tentacles
+        tentacles.setRefreshing(isRefreshing)
         tentacles.show(attachedTo: anchorView)
     }
 
@@ -1518,6 +1540,25 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSPopov
                 return true
             case "i": // CMD+I → Info / Release Notes
                 mainPopoverVC.triggerActionOnHighlighted(.notes)
+                return true
+            case "t": // CMD+T → Toggle About tentacles
+                if !event.isARepeat {
+                    let enabled = ConfigManager.shared.config.tentaclesEnabled == false
+                    ConfigManager.shared.modifyConfig { $0.tentaclesEnabled = enabled }
+                    if enabled, aboutPopover?.isShown == true {
+                        showAboutTentacles()
+                    } else if !enabled {
+                        aboutTentacles?.hide()
+                    }
+                    let title = Translations.get(enabled ? "tentaclesEnabled" : "tentaclesDisabled")
+                    let symbol = NSImage(systemSymbolName: enabled ? "water.waves" : "water.waves.slash",
+                                         accessibilityDescription: nil)
+                    let windows = [aboutPopover, mainPopover].compactMap { popover -> NSWindow? in
+                        guard let popover, popover.isShown else { return nil }
+                        return popover.contentViewController?.view.window
+                    }
+                    HUDPanel.shared.show(title: title, image: symbol, duration: 1.4, above: windows)
+                }
                 return true
             case "h": // CMD+H → Toggle beer mug handle (ASA)
                 let current = ConfigManager.shared.config.beerHandleEnabled ?? true

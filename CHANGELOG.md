@@ -5,6 +5,15 @@ All notable changes to Mino will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.4.5] - 2026-12-30
+
+### Appearance & Popovers
+
+- Choose an outline or filled menu bar eye in Preferences. The reflection now sweeps across the settings cards, and both text-size symbols and the value use a regular weight.
+- About Mino and Add Repositories resize their controls with the menu zoom while keeping their margins and spacing fixed.
+- Command-T toggles the About Mino tentacles and briefly confirms their state. The tentacles sit behind the popover when shown. While a refresh runs, the eye rotates and the tentacles sway more quickly. The eye also blinks after a minute of idle time in the popover.
+- In Add Repositories, the eye blinks when a repository link is filled from the clipboard and closes briefly when clicked to dismiss the popover. Reduce Motion makes dismissal immediate.
+
 ## [2.4.4] - 2026-12-29
 
 ### About Mino

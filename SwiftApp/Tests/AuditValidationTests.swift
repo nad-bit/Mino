@@ -1927,10 +1927,11 @@ struct AuditValidationTests {
         assertTest(focusable[0].layer?.borderWidth == 0.0, "Previous control border cleared")
         assertTest(focusable[1].layer?.borderWidth == 2.0, "Newly focused control has 2.0pt accent border")
         
-        // Focus third control (textSizePicker) -> outer contour on whole field
-        settingsVC.focusControl(at: 2)
-        assertTest(settingsVC.focusedControlIndex == 2, "Focusing index 2 sets focusedControlIndex == 2")
-        assertTest(focusable[2].layer?.borderWidth == 2.0, "Outer control border is 2.0pt indicating entire field is focused")
+        assertTest(focusable[1] === settingsVC.statusEyeSegment, "The status eye picker follows the GitHub account control")
+        settingsVC.focusControl(at: 3)
+        assertTest(settingsVC.focusedControlIndex == 3 && focusable[3] === settingsVC.textSizePicker,
+                   "Text size stays in the keyboard focus cycle")
+        assertTest(focusable[3].layer?.borderWidth == 2.0, "The whole text size control receives the focus border")
         assertTest(settingsVC.textSizePicker.isEnabled(forSegment: 0) || settingsVC.textSizePicker.isEnabled(forSegment: 2), "TextSizePickerView buttons initialized and enabled appropriately")
         assertTest(settingsVC.textSizePicker.valueLabel.stringValue == "\(Int(ConfigManager.shared.config.menuFontSize ?? Constants.menuBaseFontSize))", "TextSizePickerView label matches current config")
         assertTest(!settingsVC.textSizePicker.isEnabled(forSegment: 1) &&
@@ -1941,7 +1942,7 @@ struct AuditValidationTests {
         // Clear focus
         settingsVC.clearControlFocus()
         assertTest(settingsVC.focusedControlIndex == nil, "clearControlFocus resets focusedControlIndex to nil")
-        assertTest(focusable[2].layer?.borderWidth == 0.0, "All focus borders cleared")
+        assertTest(focusable[3].layer?.borderWidth == 0.0, "All focus borders cleared")
         
         // Verify visual symmetry (114pt across layoutSegment, textSizePicker, and intervalSlider)
         assertTest(settingsVC.layoutSegment.fittingSize.width == 114.0, "layoutSegment width is 114.0pt")
@@ -2209,10 +2210,63 @@ struct AuditValidationTests {
         appDelegate.openSettingsWindow(nil)
         assertTest(appDelegate.settingsPopover == nil, "Preferences cannot open after the main menu starts closing")
 
+        let savedScale = Constants.effectiveScale
+        for controller in [AboutViewController() as NSViewController, AddRepoViewController()] {
+            guard let root = controller.view as? ScaledAccessoryPopoverView,
+                  let stack = root.content.subviews.first as? NSStackView else {
+                assertTest(false, "Accessory popover has a native content stack")
+                continue
+            }
+            func layout(at scale: Double, maximum: NSSize? = nil) -> NSSize {
+                Constants.effectiveScale = scale
+                let size = root.preferredSize(availableSize: maximum)
+                root.setFrameSize(size)
+                root.layoutSubtreeIfNeeded()
+                return size
+            }
+            let initial = layout(at: 1)
+            let eye = stack.arrangedSubviews.first
+            let eyeWidth = (eye as? NSStackView)?.arrangedSubviews.first?.frame.width ?? eye?.frame.width ?? 0
+            let margins = stack.edgeInsets
+            let spacing = stack.spacing
+            let enlarged = layout(at: 1.5)
+            let enlargedEyeWidth = (eye as? NSStackView)?.arrangedSubviews.first?.frame.width ?? eye?.frame.width ?? 0
+            assertTest(initial.height > 100 && enlarged.width > initial.width && enlarged.height > initial.height &&
+                       eyeWidth > 0 && abs(enlargedEyeWidth - eyeWidth * 1.5) < 1,
+                       "Accessory popovers lay out larger native controls at 150%")
+            assertTest(root.content.bounds.size == root.content.frame.size &&
+                       stack.edgeInsets.top == margins.top && stack.edgeInsets.left == margins.left && stack.spacing == spacing,
+                       "Accessory popovers keep their margins and spacing in screen points")
+            let limit = NSSize(width: initial.width + 20, height: initial.height + 20)
+            let compact = layout(at: 1.9, maximum: limit)
+            assertTest(compact.width <= limit.width && compact.height <= limit.height &&
+                       abs(stack.fittingSize.height - compact.height) <= 1,
+                       "Accessory popover content fits within a smaller screen")
+            assertTest(layout(at: 1) == initial, "Accessory popovers return to their original size at 100%")
+        }
+        Constants.effectiveScale = savedScale
+
+        let savedTentacles = ConfigManager.shared.config.tentaclesEnabled
+        let tentacleKey = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                                          timestamp: 0, windowNumber: 0, context: nil, characters: "t",
+                                          charactersIgnoringModifiers: "t", isARepeat: false, keyCode: 17)!
+        let wereVisible = savedTentacles != false
+        assertTest(appDelegate.handleGlobalShortcuts(with: tentacleKey) &&
+                   ConfigManager.shared.config.tentaclesEnabled == !wereVisible,
+                   "CMD+T saves the new tentacle visibility")
+        assertTest(HUDPanel.shared.textLabel.stringValue == Translations.get(wereVisible ? "tentaclesDisabled" : "tentaclesEnabled"),
+                   "CMD+T confirms the new tentacle state in the HUD")
+        assertTest(appDelegate.handleGlobalShortcuts(with: tentacleKey) &&
+                   ConfigManager.shared.config.tentaclesEnabled == wereVisible,
+                   "CMD+T restores the previous tentacle visibility")
+        HUDPanel.shared.hide()
+        ConfigManager.shared.modifyConfig { $0.tentaclesEnabled = savedTentacles }
+
         let about = AboutViewController()
         var greetingCount = 0
         about.onEyeGreeting = { greetingCount += 1 }
-        let eye = about.view.subviews.compactMap { $0 as? NSStackView }
+        let aboutContent = (about.view as? ScaledAccessoryPopoverView)?.content
+        let eye = aboutContent?.subviews.compactMap { $0 as? NSStackView }
             .flatMap(\.arrangedSubviews).compactMap { $0 as? NSStackView }
             .flatMap(\.arrangedSubviews).compactMap { $0 as? AboutEyeButton }.first
         assertTest(eye?.accessibilityLabel() == "Mino", "The About eye is exposed as an accessible button")
